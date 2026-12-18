@@ -1,6 +1,6 @@
 {
   "name": "truora-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "mcpName": "io.github.blancruzj/truora-mcp",
   "description": "Unofficial MCP server for Truora's API: reads run freely, writes are off by default and ask every time, and the model sees a filtered copy of each answer.",
   "license": "MIT",

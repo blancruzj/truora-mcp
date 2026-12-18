@@ -35,7 +35,7 @@ only to say which API the server talks to. Truora's own documentation is at
 Pick one:
 
 - **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
-  `npx -y truora-mcp@1.0.0`, which fetches that exact version the first time and reuses it after that.
+  `npx -y truora-mcp@1.0.1`, which fetches that exact version the first time and reuses it after that.
   The version is pinned on purpose: a new release runs only when you change the number. Versions published
   by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
@@ -48,7 +48,7 @@ Pick one:
   ```
 
   Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
-  `npx -y truora-mcp@1.0.0`.
+  `npx -y truora-mcp@1.0.1`.
 
 ## Setup
 
@@ -71,13 +71,13 @@ One server, named `truora` (the permission rules below use that name):
 
 ```sh
 # Reads only, with the key in the Keychain (macOS)
-claude mcp add --scope user truora -- npx -y truora-mcp@1.0.0
+claude mcp add --scope user truora -- npx -y truora-mcp@1.0.1
 
 # Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
-claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.0.0
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.0.1
 
 # Writes on: each write still asks before it runs
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.0.0
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.0.1
 ```
 
 To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
@@ -232,7 +232,7 @@ to a temporary folder.
 
 1. In a pull request, set the new version in `package.json`, in `server.json` (twice) and in the README's
    `npx` commands. The tests fail until all of them agree.
-2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.0.0`.
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.0.1`.
 3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
    tests and stages the version on npm through npm's trusted publishing (no token).
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
