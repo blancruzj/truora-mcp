@@ -1,0 +1,23 @@
+{
+  "name": "truora-mcp",
+  "version": "1.0.0",
+  "mcpName": "io.github.blancruzj/truora-mcp",
+  "description": "Unofficial MCP server for Truora's API: reads run freely, writes are off by default and ask every time, and the model sees a filtered copy of each answer.",
+  "license": "MIT",
+  "author": "blancruzj",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/blancruzj/truora-mcp.git"
+  },
+  "keywords": ["mcp", "model-context-protocol", "truora", "identity-verification", "kyc", "background-checks", "whatsapp", "claude-code"],
+  "bin": {
+    "truora-mcp": "bin/truora-mcp.js"
+  },
+  "files": ["bin/", "lib/", "examples/"],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/truora-mcp.test.js"
+  }
+}

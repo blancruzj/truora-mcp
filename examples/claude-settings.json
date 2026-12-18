@@ -1,0 +1,54 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__truora__get_*",
+      "mcp__truora__list_*"
+    ],
+    "ask": [
+      "mcp__truora__cancel_*",
+      "mcp__truora__compute_*",
+      "mcp__truora__create_*",
+      "mcp__truora__delete_*",
+      "mcp__truora__finish_*",
+      "mcp__truora__force_*",
+      "mcp__truora__link_*",
+      "mcp__truora__perform_*",
+      "mcp__truora__publish_*",
+      "mcp__truora__query_*",
+      "mcp__truora__request_*",
+      "mcp__truora__restore_*",
+      "mcp__truora__send_*",
+      "mcp__truora__set_*",
+      "mcp__truora__start_*",
+      "mcp__truora__stop_*",
+      "mcp__truora__unlink_*",
+      "mcp__truora__update_*",
+      "mcp__truora__validate_*"
+    ],
+    "deny": [
+      "Read(~/.local/state/truora-mcp/**)",
+      "WebFetch(domain:api.account.truora.com)",
+      "WebFetch(domain:api.checks.truora.com)",
+      "WebFetch(domain:api.identity.truora.com)",
+      "WebFetch(domain:api.validations.truora.com)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "network": {
+      "deniedDomains": [
+        "api.truora.com",
+        "api.account.truora.com",
+        "api.checks.truora.com",
+        "api.identity.truora.com",
+        "api.validations.truora.com",
+        "api.connect.truora.com",
+        "flows.truora.com"
+      ]
+    },
+    "filesystem": {
+      "denyRead": ["~/.local/state/truora-mcp"]
+    }
+  }
+}

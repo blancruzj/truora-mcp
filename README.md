@@ -1,0 +1,245 @@
+# truora-mcp
+
+An unofficial [MCP](https://modelcontextprotocol.io) server for the [Truora](https://www.truora.com) API, built
+for working with an AI agent without handing it the personal data of the people you verify:
+
+- **177 tools**: 84 reads and 93 writes over Truora's API (Digital Identity flows and processes, background
+  checks, rules and their webhook actions, users and roles, WhatsApp, customers and the Validator Suite).
+- **Writes are off by default.** Until you start the server with `TRUORA_ALLOW_WRITES=1` it offers the reads
+  only, and refuses a write if one is called anyway.
+- **Reads run freely, writes ask every time.** With writes on, a tool that changes something carries Claude
+  Code's `anthropic/requiresUserInteraction` mark, so Claude Code asks before every call in any permission
+  mode. Other clients are offered the reads only.
+- **A copy before each change.** Before a write changes or deletes a flow, a rule, an action or another
+  setting that a read can return, the server reads it as it stands and keeps that copy in your log. If the
+  copy cannot be read or kept, nothing is sent.
+- **The model sees a filtered copy of each answer.** Configuration shows whole except keys, tokens, secrets
+  and request headers. A person's record shows ids, states, reasons, dates, names and emails; CURP, RFC,
+  dates of birth, addresses, photos, links, IP addresses, devices, location and whole phone numbers are hidden.
+- **You keep the whole answer** in a local log; the agent gets the entry's id, never where the log is.
+- **No dependencies.** One Node file speaks MCP over stdio; nothing to build or install.
+
+**Truora has a single environment, production.** Every tool, read or write, acts on your live account.
+
+This project is unofficial. It is not affiliated with, endorsed by or sponsored by Truora; the name is used
+only to say which API the server talks to. Truora's own documentation is at
+[dev.truora.com](https://dev.truora.com/docs/).
+
+## Requirements
+
+- Node.js 22 or newer.
+- A Truora API key. A key made for this server alone, in Truora's dashboard, can be revoked on its own.
+
+## Install
+
+Pick one:
+
+- **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
+  `npx -y truora-mcp@1.0.0`, which fetches that exact version the first time and reuses it after that.
+  The version is pinned on purpose: a new release runs only when you change the number. Versions published
+  by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
+  npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
+  approves them with 2FA. The first version, 1.0.0, did not come from the workflow: it was published by
+  hand, because npm sets up trusted publishing only for a package that already exists.
+- **From source.** Clone the repository and start the server with Node; update it with `git pull`.
+
+  ```sh
+  git clone https://github.com/blancruzj/truora-mcp.git ~/truora-mcp
+  ```
+
+  Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
+  `npx -y truora-mcp@1.0.0`.
+
+## Setup
+
+### 1. Give it your key
+
+The server reads `TRUORA_API_KEY`. The key is read when a tool is called, not when the server starts.
+
+On macOS you can keep the key in the Keychain instead of in a configuration file. The server reads it from
+there when the variable is not set. Store it from the clipboard: the prompt of `-w` keeps 128 characters, a
+Truora key is longer, and a cut key gets a 401 from every host (the server notices a cut key and sends nothing).
+
+```sh
+security add-generic-password -s truora-mcp -a "$USER" -U -w "$(pbpaste)"   # with the key copied
+pbcopy < /dev/null                                                          # empties the clipboard
+```
+
+### 2. Add it to Claude Code
+
+One server, named `truora` (the permission rules below use that name):
+
+```sh
+# Reads only, with the key in the Keychain (macOS)
+claude mcp add --scope user truora -- npx -y truora-mcp@1.0.0
+
+# Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.0.0
+
+# Writes on: each write still asks before it runs
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.0.0
+```
+
+To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
+with or without `TRUORA_ALLOW_WRITES=1`.
+
+Writes ask through a mark Claude Code honours (its MCP documentation, "Require approval for a specific
+tool"). In `dontAsk` mode, which never asks, a write is refused instead.
+
+### 3. Add the permission rules and the sandbox
+
+Merge [`examples/claude-settings.json`](examples/claude-settings.json) into `~/.claude/settings.json`:
+
+- `permissions.allow`: the reads (`get_*`, `list_*`) run without asking.
+- `permissions.ask`: each verb that changes something (`create_*`, `update_*`, `delete_*`, `send_*`…) asks.
+  The mark on the tools already makes Claude Code ask; these rules are a second layer.
+- `permissions.deny`: the agent's file tools may not read the log folder, and WebFetch may not reach
+  Truora's API.
+- `sandbox`: turns on Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing). No shell
+  command, and no program one starts (a Python or Node script included), can read the log folder or reach
+  Truora's API, even with your key in hand. `autoAllowBashIfSandboxed: false` keeps Claude Code asking
+  before commands as it did: without it, turning the sandbox on lets every sandboxed command run unasked.
+
+**Keep the `deny` rules and the `sandbox` block**: without them the agent can open the unfiltered answers,
+or call Truora without this server. If you set `XDG_STATE_HOME`, change the log path in both to
+`$XDG_STATE_HOME/truora-mcp`.
+
+The sandbox also limits what every other command can do: by default it writes only in the working folder
+and the temporary one, and a host it has not reached before asks once per session. Widen it with
+`sandbox.filesystem.allowWrite` and `sandbox.network.allowedDomains`; `deniedDomains` still wins over them.
+
+## Environment variables
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TRUORA_API_KEY` | not set | The API key. When it is not set, on macOS the server reads the Keychain item `truora-mcp`; elsewhere a tool call answers with how to set the key. |
+| `TRUORA_ALLOW_WRITES` | not set (writes off) | `1` offers the 93 writes to Claude Code, each asking before it runs. Any other value leaves writes off. |
+| `XDG_STATE_HOME` | `~/.local/state` | When set to an absolute path, the log goes to `$XDG_STATE_HOME/truora-mcp/`. |
+
+## Security
+
+- **Writes off.** By default `tools/list` gives the 84 reads only, and a write called anyway is refused with
+  how to turn writes on. Nothing is read, sent or written for it.
+- **Approval per call.** With `TRUORA_ALLOW_WRITES=1`, every write carries the mark that makes Claude Code
+  ask before each call, and is offered to Claude Code only. A write's description says when it messages a
+  person or cannot be undone.
+- **A copy before each change.** 35 writes that change or delete something a read can return (flows and
+  their canvas, rules, rule actions and their variables, users, roles, custom check types, continuous checks,
+  flow test cases, WhatsApp lines and templates, agent templates, catalogs, contacts, segments, validator
+  settings, and an identity process before it is deleted) first read it and write that copy to the log, in a
+  line of its own marked `"sent": false`, before the change leaves. When that read fails or the copy cannot be
+  written, nothing is sent. The line of the result holds the copy too, so a change can be undone by hand.
+- **A personal data filter.** The agent never gets Truora's answer as it came; see
+  [What the model sees](#what-the-model-sees).
+- **Nothing undocumented reaches Truora.** Arguments a tool does not document are refused; values that go into
+  a path are checked, so they cannot point the request somewhere else; a body that carries a mark the filter
+  left (`[hidden]`, `[curp]`, `[key]`…) is refused, so a filtered answer cannot overwrite real data.
+- **The key stays with its host.** It goes only in the `Truora-API-Key` header to Truora's own hosts; a redirect
+  to another host is not followed; should Truora echo the key, it is cut out of the answer and of the log. A
+  write is sent once and never again, even when Truora answers with a redirect.
+
+What the copy does not cover: when the copy comes from a list (users, rule actions, custom check types, agent
+templates) it holds the list's first page, so an item beyond it is changed without being in the copy.
+`restore_flow` takes the id of an earlier version, not of the flow it replaces: read the flow with `get_flow`
+first. Writes that create, send, start or delete things no read returns whole (checks, validations,
+enrollments…) have no copy.
+
+## Tools
+
+| Area | Reads | Writes | For example |
+| --- | --- | --- | --- |
+| Flows | 5 | 9 | `list_flows`, `get_flow`, `update_flow`, `restore_flow`, `create_flow_test_case` |
+| Identity processes | 7 | 3 | `list_processes`, `get_process_result`, `get_process_pdf`, `send_process_access_link` |
+| Background checks | 17 | 15 | `create_check`, `list_check_details`, `create_continuous_check`, `create_batch` |
+| Account | 10 | 14 | `list_rules`, `update_rule_action`, `list_users`, `update_role`, `get_integration` |
+| WhatsApp | 8 | 13 | `list_waba_lines`, `create_whatsapp_outbound`, `send_whatsapp_outbound` |
+| Chats and agents | 9 | 11 | `list_chats`, `list_chat_activities`, `send_chat_message`, `update_agent_status` |
+| Catalogs | 3 | 9 | `list_catalogs`, `create_catalog_products`, `publish_catalog` |
+| Contacts | 3 | 4 | `list_contacts`, `create_contact`, `update_contact` |
+| Customers | 11 | 6 | `list_customers`, `list_customer_transactions`, `create_segment` |
+| Validator Suite | 11 | 9 | `get_validation`, `create_validation`, `update_validator_config` |
+| **Total** | **84** | **93** | |
+
+A read is named `get_…` or `list_…` and is a `GET`; a write is named for what it does, starting with a verb.
+[`lib/operations.js`](lib/operations.js) lists every request with its host, path and what it takes, and says
+what was left out on purpose and why. A write takes the request's body as `body` and sends it to Truora as it
+is (as JSON, or form-encoded where Truora expects a form), so every option in Truora's documentation is
+available. A list whose items are long shows each item's own fields and names the read that gives one whole.
+
+## What the model sees
+
+[`lib/response-filter.js`](lib/response-filter.js) decides. Each tool says which of two kinds its answer is.
+
+- **Configuration** (flows, rules and their actions, roles, the settings of checks and validators, WhatsApp
+  lines and templates) is shown whole, links included, so it can be read, changed and sent back. Keys,
+  tokens, passwords, secrets, credentials and request headers are hidden. A CURP, an RFC or an IP address
+  written in it is still masked.
+- **A record** (a process, a validation, an enrollment, a check, a customer, a user) shows only the keys the
+  filter lists: ids, states and their reasons, steps, retries, scores, dates, and who it is about by name and
+  email. Any other key keeps its name and shows `[hidden]`, so a field Truora adds later is hidden until
+  someone lists it. CURP and RFC (also when written inside a text), dates of birth, addresses, photos, videos
+  and file links, IP addresses, devices and location, what a person answered in a step and what a background
+  check found are hidden; a phone shows its last 4 digits.
+- Errors go through the same filter; their messages stay readable.
+
+Known gaps: a name, an email and a document number are shown, since they are what one debugs with. A phone
+number, an address or a date of birth written inside free text (a name, a message, a setting) is not masked.
+
+## The log
+
+Every call is kept whole, with its arguments and Truora's full answer, in `$XDG_STATE_HOME/truora-mcp/` (by
+default `~/.local/state/truora-mcp/`):
+
+- one JSON line per call, one file per day, kept for 30 days; a file Truora answers with (a PDF, a recording)
+  sits beside it, named after the entry;
+- the copy taken before a change is a line of its own, written before the change is sent;
+- folders `0700`, files `0600`.
+
+The answer the agent gets names the log entry's id, never the folder. The `Read` deny rule keeps Claude Code's
+file tools out of it, and the sandbox's `denyRead` closes it to every program a shell command starts.
+
+## Limits
+
+The filter and the switch on writes hold only while the agent goes through this server. With the example
+settings, a shell command can neither read the log nor reach Truora's API, and WebFetch cannot reach the API.
+They do not stop:
+
+- **Reading the key.** A key in the Keychain can be read with `security find-generic-password`, inside the
+  sandbox too: it asks a system service, not a file. A key given with `-e` sits in `~/.claude.json`. The agent
+  can see the key, though it cannot use it against Truora from a shell command or WebFetch.
+- **A command you let out of the sandbox.** When a command fails inside it, Claude can ask to run it
+  unsandboxed ("Bash command (unsandboxed)"); if you approve, it runs without these limits.
+  `"allowUnsandboxedCommands": false` takes that option away.
+- **Code that runs outside the sandbox,** such as MCP servers and hooks. An agent you let edit their files
+  can change what they do.
+
+## Other clients
+
+The server speaks plain MCP over stdio and works with any client. Only Claude Code honours the
+`requiresUserInteraction` mark, so any other client is offered the reads only, even with
+`TRUORA_ALLOW_WRITES=1`, and a write it calls anyway is refused.
+
+## Development
+
+```sh
+npm test
+```
+
+The tests never reach Truora or the Keychain: the server is built with stand-ins for both, and its log goes
+to a temporary folder.
+
+### Releasing
+
+1. In a pull request, set the new version in `package.json`, in `server.json` (twice) and in the README's
+   `npx` commands. The tests fail until all of them agree.
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.0.0`.
+3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
+   tests and stages the version on npm through npm's trusted publishing (no token).
+4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
+   then does it go live, and the workflow lists it in the
+   [MCP Registry](https://registry.modelcontextprotocol.io). It waits an hour for the approval; after
+   that, approve and re-run its `mcp-registry` job.
+
+## License
+
+[MIT](LICENSE)

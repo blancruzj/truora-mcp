@@ -1,0 +1,90 @@
+name: publish
+
+# A release published on GitHub stages its version on npm through npm's trusted publishing (OIDC,
+# no token; npm adds provenance on its own). The version goes live only when the maintainer
+# approves it on npmjs.com with 2FA; then it is listed in the MCP Registry, logged in through
+# GitHub's OIDC.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: The release tag is the package's version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          want="v$(node -p 'require("./package.json").version')"
+          [ "$TAG" = "$want" ] || { echo "the release tag is $TAG, package.json says $want"; exit 1; }
+      - name: npm can stage (11.15.0 or newer)
+        run: |
+          v="$(npm --version)"
+          printf '%s\n' 11.15.0 "$v" | sort -V -C || { echo "npm $v cannot stage a publish"; exit 1; }
+      - run: npm test
+      # A version already live on npm is not staged again, so a release can still list it in the
+      # MCP Registry. That is how 1.0.0 got there: it was published by hand, since npm sets up
+      # trusted publishing only for a package that exists.
+      - name: Stage the version on npm, unless it is already live
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if curl -fsS -o /dev/null "https://registry.npmjs.org/truora-mcp/$version"; then
+            echo "::notice::truora-mcp@$version is already live on npm; nothing to stage."
+          else
+            npm stage publish
+            echo "::notice::Staged on npm. Approve it at https://www.npmjs.com/package/truora-mcp with 2FA to put it live."
+          fi
+
+  mcp-registry:
+    needs: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.28
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait until the version is live on npm (approve it on npmjs.com)
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          for minute in $(seq 1 60); do
+            curl -fsS -o /dev/null "https://registry.npmjs.org/truora-mcp/$version" && exit 0
+            sleep 60
+          done
+          echo "truora-mcp@$version is not live after an hour: approve it on npmjs.com, then re-run this job"
+          exit 1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Get mcp-publisher, checked against its Sigstore bundle
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar -xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - run: ./mcp-publisher validate
+      - run: ./mcp-publisher login github-oidc
+      # --skip-existing makes a re-run of this job succeed when the same version is already listed.
+      - run: ./mcp-publisher publish --skip-existing
