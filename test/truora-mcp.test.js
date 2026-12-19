@@ -12,7 +12,12 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'bin', 'truora-mcp.js');
 const { createServer, OPERATIONS, HOSTS, logRootFor } = require(SERVER);
-const SETTINGS = require('../examples/claude-settings.json');
+// The example settings: for a server added under the name truora, and for the plugin's server,
+// whose tools Claude Code names mcp__plugin_truora-mcp_truora__….
+const EXAMPLES = [
+  { file: 'examples/claude-settings.json', settings: require('../examples/claude-settings.json'), prefix: 'mcp__truora__' },
+  { file: 'examples/claude-settings-plugin.json', settings: require('../examples/claude-settings-plugin.json'), prefix: 'mcp__plugin_truora-mcp_truora__' },
+];
 const PACKAGE = require('../package.json');
 
 const refuse = () => { throw new Error('must not be called'); };
@@ -73,7 +78,8 @@ test('the server reports the version of its package', async () => {
 test("package.json, server.json and the README's npx commands give one version", () => {
   const server = JSON.parse(fs.readFileSync(path.join(ROOT, 'server.json'), 'utf8'));
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  const pinned = [...readme.matchAll(/truora-mcp@(\S+)/g)].map((found) => found[1].replace(/[`'".,)]+$/, ''));
+  // truora-mcp@truora-mcp is the plugin in its marketplace (/plugin install), not a version.
+  const pinned = [...readme.matchAll(/truora-mcp@(?!truora-mcp\b)(\S+)/g)].map((found) => found[1].replace(/[`'".,)]+$/, ''));
   assert.equal(server.version, PACKAGE.version);
   assert.deepEqual(server.packages.map((entry) => entry.version), [PACKAGE.version]);
   assert.ok(pinned.length > 0, 'the README pins no version');
@@ -141,36 +147,78 @@ test('the table has 177 tools: 84 reads and 93 writes', () => {
   assert.equal(OPERATIONS.length - READS.length, 93);
 });
 
-// examples/claude-settings.json, for a server added to Claude Code under the name truora.
-test('in the example settings each verb a write starts with has an ask rule, and the reads have their allow rules', () => {
-  const { allow, ask } = SETTINGS.permissions;
-  assert.ok(allow.includes('mcp__truora__get_*') && allow.includes('mcp__truora__list_*'));
-  for (const op of OPERATIONS.filter((candidate) => candidate.method !== 'GET')) {
-    const verb = op.name.split('_')[0];
-    assert.ok(ask.includes(`mcp__truora__${verb}_*`), `${op.name}: no ask rule for ${verb}_*`);
-  }
-  for (const rule of ask.filter((candidate) => candidate.startsWith('mcp__truora__'))) {
-    const verb = rule.slice('mcp__truora__'.length, -2);
-    assert.ok(OPERATIONS.some((op) => op.method !== 'GET' && op.name.startsWith(`${verb}_`)), `${rule} asks for no tool`);
-  }
+for (const { file, settings: SETTINGS, prefix } of EXAMPLES) {
+  test(`in ${file} each verb a write starts with has an ask rule, and the reads have their allow rules`, () => {
+    const { allow, ask } = SETTINGS.permissions;
+    assert.deepEqual([...allow].sort(), [`${prefix}get_*`, `${prefix}list_*`]);
+    for (const op of OPERATIONS.filter((candidate) => candidate.method !== 'GET')) {
+      const verb = op.name.split('_')[0];
+      assert.ok(ask.includes(`${prefix}${verb}_*`), `${op.name}: no ask rule for ${verb}_*`);
+    }
+    for (const rule of ask) {
+      assert.ok(rule.startsWith(prefix), `${rule} is not for this server`);
+      const verb = rule.slice(prefix.length, -2);
+      assert.ok(OPERATIONS.some((op) => op.method !== 'GET' && op.name.startsWith(`${verb}_`)), `${rule} asks for no tool`);
+    }
+  });
+
+  // Claude Code's Bash sandbox: no shell command, and no program one starts, reads the log or
+  // reaches Truora with the key in hand. WebFetch runs outside the sandbox, so a rule denies it the
+  // API hosts; the file tools are denied the log. Commands keep asking as before.
+  test(`${file} closes the log and every Truora host to the sandbox, the hosts to WebFetch and the log to Read`, () => {
+    const { sandbox, permissions } = SETTINGS;
+    const log = logRootFor({}, '~');
+    assert.equal(sandbox.enabled, true);
+    assert.equal(sandbox.autoAllowBashIfSandboxed, false);
+    for (const host of Object.values(HOSTS)) {
+      const { hostname } = new URL(host);
+      assert.ok(sandbox.network.deniedDomains.includes(hostname), hostname);
+      assert.ok(permissions.deny.includes(`WebFetch(domain:${hostname})`), `WebFetch(domain:${hostname})`);
+    }
+    assert.ok(sandbox.network.deniedDomains.includes('flows.truora.com'));
+    assert.deepEqual(sandbox.filesystem.denyRead, [log]);
+    assert.ok(permissions.deny.includes(`Read(${log}/**)`));
+  });
+}
+
+// The two example files differ only in the names Claude Code gives the tools.
+test('the plugin\'s example settings are the others with the plugin\'s tool names', () => {
+  const [plain, plugin] = EXAMPLES;
+  const renamed = JSON.parse(JSON.stringify(plain.settings).split(plain.prefix).join(plugin.prefix));
+  assert.deepEqual(plugin.settings, renamed);
 });
 
-// Claude Code's Bash sandbox: no shell command, and no program one starts, reads the log or
-// reaches Truora with the key in hand. WebFetch runs outside the sandbox, so a rule denies it the
-// API hosts; the file tools are denied the log. Commands keep asking as before.
-test('the example settings close the log and every Truora host to the sandbox, the hosts to WebFetch and the log to Read', () => {
-  const { sandbox, permissions } = SETTINGS;
-  const log = logRootFor({}, '~');
-  assert.equal(sandbox.enabled, true);
-  assert.equal(sandbox.autoAllowBashIfSandboxed, false);
-  for (const host of Object.values(HOSTS)) {
-    const { hostname } = new URL(host);
-    assert.ok(sandbox.network.deniedDomains.includes(hostname), hostname);
-    assert.ok(permissions.deny.includes(`WebFetch(domain:${hostname})`), `WebFetch(domain:${hostname})`);
-  }
-  assert.ok(sandbox.network.deniedDomains.includes('flows.truora.com'));
-  assert.deepEqual(sandbox.filesystem.denyRead, [log]);
-  assert.ok(permissions.deny.includes(`Read(${log}/**)`));
+// The repository is also a Claude Code plugin and its own marketplace. The plugin starts the npm
+// package at this very version and passes the key and the writes switch only when they are set:
+// an unset one would reach the server as the literal text ${…}, the Keychain would never be
+// asked, and writes stay off unless TRUORA_ALLOW_WRITES=1 is where Claude Code starts. The server
+// lives in the manifest, not in a .mcp.json at the root, which would also offer it to anyone who
+// opens Claude Code in this repository.
+test('the plugin starts this version from npm, with the key and the writes switch only when set', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
+  const marketplace = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'marketplace.json'), 'utf8'));
+  assert.equal(fs.existsSync(path.join(ROOT, '.mcp.json')), false);
+  assert.equal(manifest.name, PACKAGE.name);
+  assert.equal(manifest.version, PACKAGE.version);
+  assert.deepEqual(marketplace.plugins.map((plugin) => [plugin.name, plugin.source]), [[PACKAGE.name, './']]);
+  assert.deepEqual(Object.keys(manifest.mcpServers), ['truora']);
+  const spec = manifest.mcpServers.truora;
+  assert.deepEqual([spec.command, ...spec.args], ['npx', '-y', `${PACKAGE.name}@${PACKAGE.version}`]);
+  assert.deepEqual(spec.env, { TRUORA_API_KEY: '${TRUORA_API_KEY:-}', TRUORA_ALLOW_WRITES: '${TRUORA_ALLOW_WRITES:-}' });
+});
+
+// The README's one-click buttons for Cursor and VS Code carry the npx command inside the link,
+// base64 for Cursor and URL-encoded for VS Code, where the version test above cannot read it.
+// They start this version and carry no key. On a release this fails and prints the new links.
+test('the install buttons start this version, with no key in the link', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const config = { command: 'npx', args: ['-y', `${PACKAGE.name}@${PACKAGE.version}`] };
+  const expected = [
+    `https://cursor.com/install-mcp?name=truora&config=${encodeURIComponent(Buffer.from(JSON.stringify(config)).toString('base64'))}`,
+    `https://vscode.dev/redirect?url=vscode:mcp/install%3F${encodeURIComponent(JSON.stringify({ name: 'truora', type: 'stdio', ...config }))}`,
+  ];
+  const found = [...readme.matchAll(/\((https:\/\/(?:cursor\.com\/install-mcp|vscode\.dev\/redirect)\?[^)\s]+)\)/g)].map((match) => match[1]);
+  assert.deepEqual(found.sort(), expected.sort());
 });
 
 test('a backup is a read whose path the write can fill', () => {
@@ -1013,7 +1061,9 @@ test("the README's table of tools by area agrees with the table of operations", 
 test('the published files, server.json and glama.json name neither the copyright holder nor a home folder', () => {
   const files = [
     SERVER, path.join(ROOT, 'lib', 'operations.js'), path.join(ROOT, 'lib', 'response-filter.js'),
-    path.join(ROOT, 'examples', 'claude-settings.json'), path.join(ROOT, 'README.md'), path.join(ROOT, 'package.json'),
+    path.join(ROOT, 'examples', 'claude-settings.json'), path.join(ROOT, 'examples', 'claude-settings-plugin.json'),
+    path.join(ROOT, '.claude-plugin', 'plugin.json'), path.join(ROOT, '.claude-plugin', 'marketplace.json'),
+    path.join(ROOT, 'README.md'), path.join(ROOT, 'package.json'),
     path.join(ROOT, 'server.json'), path.join(ROOT, 'glama.json'),
     // Not published on npm, but public in the repository.
     __filename, path.join(ROOT, '.github', 'workflows', 'publish.yml'), path.join(ROOT, '.github', 'workflows', 'test.yml'),
