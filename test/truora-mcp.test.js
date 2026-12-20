@@ -175,7 +175,7 @@ for (const { file, settings: SETTINGS, prefix } of EXAMPLES) {
       assert.ok(sandbox.network.deniedDomains.includes(hostname), hostname);
       assert.ok(permissions.deny.includes(`WebFetch(domain:${hostname})`), `WebFetch(domain:${hostname})`);
     }
-    assert.ok(sandbox.network.deniedDomains.includes('flows.truora.com'));
+    assert.ok(sandbox.network.deniedDomains.some((domain) => domain === 'flows.truora.com'), 'flows.truora.com');
     assert.deepEqual(sandbox.filesystem.denyRead, [log]);
     assert.ok(permissions.deny.includes(`Read(${log}/**)`));
   });
