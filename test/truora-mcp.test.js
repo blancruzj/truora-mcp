@@ -1079,3 +1079,7 @@ test('the published files, server.json and glama.json name neither the copyright
     assert.doesNotMatch(content, /\/User[s]\//, file);
   }
 });
+
+test('the README points to zapsign-mcp, the server for ZapSign', () => {
+  assert.ok(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes('(https://github.com/blancruzj/zapsign-mcp)'));
+});

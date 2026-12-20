@@ -21,6 +21,11 @@ for working with an AI agent without handing it the personal data of the people 
 
 **Truora has a single environment, production.** Every tool, read or write, acts on your live account.
 
+**Also for ZapSign.** [zapsign-mcp](https://github.com/blancruzj/zapsign-mcp) brings ZapSign's e-signature API
+(documents, signers, templates, webhooks) to your agent the same way: reads run freely, writes ask every time,
+a copy is kept before each change, the model sees a filtered copy and you keep the whole answer. It has a
+sandbox server and a read-only production one. Both can be added to the same Claude Code.
+
 This project is unofficial. It is not affiliated with, endorsed by or sponsored by Truora; the name is used
 only to say which API the server talks to. Truora's own documentation is at
 [dev.truora.com](https://dev.truora.com/docs/).
