@@ -260,10 +260,10 @@ function createServer({
     const summary = op.description.split(/(?<=\.)\s/)[0];
     toClient({
       jsonrpc: '2.0', id, method: 'elicitation/create', params: {
-        message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nTick the box and accept to send it. Declining or closing this sends nothing.`,
+        message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
         requestedSchema: {
           type: 'object',
-          properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Tick to send this call. Nothing is sent otherwise.' } },
+          properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
           required: ['confirm'],
         },
       },
