@@ -6,10 +6,12 @@
 // tools named get_… and list_…) is a read and runs freely. Every other request changes something
 // at Truora, and is off unless the server is started with TRUORA_ALLOW_WRITES=1: until then it
 // is not offered, and a call to it is refused with how to turn writes on. Turned on, such a
-// request runs only after the user approves that very call: it carries the mark that makes
-// Claude Code ask each time, in any permission mode, and no other client is offered it. Such a
-// tool is named for what it does, starting with a verb (create_, update_, delete_, send_…), so
-// that a settings file can ask per verb too (examples/claude-settings.json).
+// request runs only after the user approves that very call. In Claude Code it carries the mark
+// that makes Claude Code ask each time, in any permission mode. A client that can show the user
+// a form (MCP elicitation, as Cursor and VS Code do) is sent one for each such call, and only a
+// form the user accepts with its box ticked lets the call go. No other client is offered a
+// write. Such a tool is named for what it does, starting with a verb (create_, update_,
+// delete_, send_…), so that a settings file can ask per verb too (examples/claude-settings.json).
 //
 // Before a tool changes or deletes a flow, a rule, a rule's action or another setting that a read
 // can give (`backup` in ../lib/operations.js), the server reads it as it stands and writes that
@@ -53,6 +55,12 @@ const logRootFor = (env, home) => path.join(
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const TIMEOUT_MS = 30000;
 const LOG_DAYS = 30;
+// How long a write waits for the user to answer its form, and how often meanwhile the client
+// hears that the call is still alive (some clients give up on a silent call after a minute).
+const APPROVAL_MS = 10 * 60 * 1000;
+const PROGRESS_MS = 10 * 1000;
+// Elicitation came with this version of the protocol.
+const FORMS_SINCE = '2025-06-18';
 
 // What goes into the path of a request. Truora's ids are letters, digits and underscores
 // (IDP…, IPF…, RUL…); an account id may be a CURP, a user is named by an email, a role or a
@@ -187,9 +195,11 @@ const keychainKey = (item) => execFileSync(
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
 );
 // The key: TRUORA_API_KEY when the client sets it, else, on macOS, the Keychain item. Elsewhere
-// there is no Keychain to ask.
+// there is no Keychain to ask. A client that does not expand ${VAR:-} passes it as it is written,
+// and that is no key.
+const given = (value) => typeof value === 'string' && value !== '' && !/^\$\{[^}]*\}$/.test(value);
 const keyFor = (env = process.env, platform = process.platform, keychain = keychainKey) => {
-  if (env[KEY_VARIABLE]) return env[KEY_VARIABLE];
+  if (given(env[KEY_VARIABLE])) return env[KEY_VARIABLE];
   return platform === 'darwin' ? keychain(KEYCHAIN_ITEM) : '';
 };
 // Writes are on only when the variable says 1: any other value, or none, leaves them off.
@@ -204,18 +214,89 @@ const HOW_TO_SET_THE_KEY = `Set ${KEY_VARIABLE} in this server's environment, or
 const isText = (type) => type === '' || /json|^text\/|xml|javascript/.test(type);
 const EXTENSIONS = { 'application/pdf': 'pdf', 'video/mp4': 'mp4', 'application/zip': 'zip', 'text/csv': 'csv' };
 
-function createServer({ fetch, readKey, logRoot, now, allowWrites = false }) {
+// What the form of a write shows: the call's arguments, with each long text cut short and the
+// whole cut at a size a dialog can show.
+const SHOWN_TEXT = 200;
+const SHOWN_ALL = 3000;
+function shownArguments(args) {
+  const text = JSON.stringify(args, (name, value) => (typeof value === 'string' && value.length > SHOWN_TEXT
+    ? `${value.slice(0, SHOWN_TEXT)}… [${value.length - SHOWN_TEXT} more characters]`
+    : value), 2);
+  return text.length > SHOWN_ALL ? `${text.slice(0, SHOWN_ALL)}\n… [${text.length - SHOWN_ALL} more characters]` : text;
+}
+
+function createServer({
+  fetch, readKey, logRoot, now, allowWrites = false, toClient, approvalMs = APPROVAL_MS, progressMs = PROGRESS_MS,
+}) {
   const byName = new Map(OPERATIONS.map((op) => [op.name, op]));
 
   // Who is on the other end, as it said in `initialize`. Claude Code asks the user before a tool
-  // that carries the asks-first mark or matches an ask rule; another client has neither, so it
-  // is offered the reads only and a write it calls anyway is refused.
+  // that carries the asks-first mark or matches an ask rule. A client that declared form
+  // elicitation can show the user a form, so this server asks there itself. Another client has
+  // neither, so it is offered the reads only and a write it calls anyway is refused.
   let client = '';
+  let showsForms = false;
   const asksFirst = () => client === 'claude-code';
-  // A write is offered only when writes were turned on (TRUORA_ALLOW_WRITES=1) and the client is
-  // Claude Code, which asks the user before each such call.
+  const confirmsInForm = () => !asksFirst() && showsForms && typeof toClient === 'function';
+  // A write is offered only when writes were turned on (TRUORA_ALLOW_WRITES=1) and the user
+  // approves each such call: in Claude Code's prompt, or in this server's form.
   const writesOn = allowWrites === true;
-  const writesAllowed = () => writesOn && asksFirst();
+  const writesAllowed = () => writesOn && (asksFirst() || confirmsInForm());
+
+  // Requests this server sends the client (elicitation/create), each waiting for its answer, and
+  // the approval each tools/call is waiting for, so that a call the client cancels drops it.
+  const answers = new Map();
+  const approvals = new Map();
+  let asked = 0;
+
+  // Asks the user, in a form the client shows, to approve one write. Resolves to null when the
+  // user accepted with the box ticked, else to the failure to answer: a decline, a dismissal, an
+  // accept without the box, an error from the client, a cancelled call or no answer in time all
+  // send nothing.
+  async function approval(op, args, params, requestId) {
+    asked += 1;
+    const id = `truora-mcp-approval-${asked}`;
+    const answered = new Promise((resolve) => answers.set(id, resolve));
+    const summary = op.description.split(/(?<=\.)\s/)[0];
+    toClient({
+      jsonrpc: '2.0', id, method: 'elicitation/create', params: {
+        message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
+        requestedSchema: {
+          type: 'object',
+          properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
+          required: ['confirm'],
+        },
+      },
+    });
+    // While the user reads the form, the client hears every so often that the call is alive.
+    const meta = params._meta;
+    const progressToken = meta && (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') ? meta.progressToken : undefined;
+    let progress = 0;
+    const ticker = progressToken === undefined ? null : setInterval(() => {
+      progress += 1;
+      toClient({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress, message: `Waiting for the user to approve ${op.name}` } });
+    }, progressMs);
+    if (ticker) ticker.unref();
+    let timer;
+    const outcome = await Promise.race([
+      answered,
+      new Promise((resolve) => { timer = setTimeout(() => resolve({ expired: true }), approvalMs); }),
+      new Promise((resolve) => { if (requestId !== undefined) approvals.set(requestId, () => resolve({ cancelled: true })); }),
+    ]);
+    clearInterval(ticker);
+    clearTimeout(timer);
+    answers.delete(id);
+    approvals.delete(requestId);
+    const refused = (why) => failure(`${op.name} was not approved: ${why}, so nothing was sent.`);
+    if (outcome.expired) return refused(`the user did not answer its form within ${Math.round(approvalMs / 60000)} minutes`);
+    if (outcome.cancelled) return refused('the call was cancelled');
+    if (outcome.error) return refused(`the client could not show its form (${outcome.error.message || 'error'})`);
+    const result = outcome.result || {};
+    if (result.action === 'accept' && result.content && result.content.confirm === true) return null;
+    if (result.action === 'accept') return refused('the user accepted its form without ticking the box');
+    if (result.action === 'decline') return refused('the user declined it');
+    return refused('the user closed its form');
+  }
 
   // One request. A GET that Truora redirects within its own host is asked once more; a GET
   // redirected anywhere else is a file waiting at that link, which is kept, not followed, so the
@@ -293,14 +374,14 @@ function createServer({ fetch, readKey, logRoot, now, allowWrites = false }) {
     }
   }
 
-  async function callTool(params) {
+  async function callTool(params, requestId) {
     const op = byName.get(params.name);
     if (!op) return failure(`There is no tool '${params.name}' here.`);
     if (!reads(op) && !writesOn) {
-      return failure(`${op.name} changes something at Truora, and writes are off: only the reads are available. To turn writes on, start this server with ${WRITES_VARIABLE}=1 in its environment (with Claude Code: claude mcp add ... -e ${WRITES_VARIABLE}=1 ...); each write then runs only after the user approves that call in Claude Code.`);
+      return failure(`${op.name} changes something at Truora, and writes are off: only the reads are available. To turn writes on, start this server with ${WRITES_VARIABLE}=1 in its environment (with Claude Code: claude mcp add ... -e ${WRITES_VARIABLE}=1 ...); each write then runs only after the user approves that call, in Claude Code or in a form from a client that can show one.`);
     }
     if (!reads(op) && !writesAllowed()) {
-      return failure(`${op.name} is not a read, so it is offered only to Claude Code, which asks the user before each such call. From this client only the reads are available.`);
+      return failure(`${op.name} is not a read, so it is offered only to a client that has the user approve each such call: Claude Code, or a client that can show the user a form (MCP elicitation). From this client only the reads are available.`);
     }
     const args = params.arguments === undefined ? {} : params.arguments;
     const wrong = problem(op, args);
@@ -324,6 +405,13 @@ function createServer({ fetch, readKey, logRoot, now, allowWrites = false }) {
     // Should Truora ever echo the key, it is taken out of what is answered and kept. A real key
     // is long; a short one would only chop ordinary words.
     const withoutKey = (text) => (key.length < 8 ? text : text.split(key).join('[key]'));
+
+    // Outside Claude Code, the user approves this very call in a form before anything leaves,
+    // the copy below included.
+    if (!reads(op) && !asksFirst()) {
+      const refused = await approval(op, args, params, requestId);
+      if (refused) return refused;
+    }
 
     // A change to a flow, a rule, an action or another setting waits for a copy of how it stands
     // now.
@@ -390,8 +478,13 @@ function createServer({ fetch, readKey, logRoot, now, allowWrites = false }) {
   const methods = {
     initialize: (params) => {
       client = params.clientInfo && typeof params.clientInfo.name === 'string' ? params.clientInfo.name : '';
+      const protocolVersion = PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0];
+      // `elicitation: {}` means forms; a client that lists its modes must list `form`.
+      const offered = params.capabilities && params.capabilities.elicitation;
+      showsForms = protocolVersion >= FORMS_SINCE && offered !== null && typeof offered === 'object' && !Array.isArray(offered)
+        && (Object.hasOwn(offered, 'form') || !Object.hasOwn(offered, 'url'));
       return {
-        protocolVersion: PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
+        protocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: 'truora-mcp', version: PACKAGE_VERSION },
       };
@@ -402,13 +495,28 @@ function createServer({ fetch, readKey, logRoot, now, allowWrites = false }) {
   };
 
   async function handle(message) {
-    const valid = message !== null && typeof message === 'object' && !Array.isArray(message) && typeof message.method === 'string';
+    const object = message !== null && typeof message === 'object' && !Array.isArray(message);
+    // The client's answer to a request of this server: it goes to what waits for it, and is not
+    // answered. One that nothing waits for is dropped.
+    if (object && message.method === undefined && ('result' in message || 'error' in message)) {
+      const resolve = answers.get(message.id);
+      if (resolve) resolve(message);
+      return null;
+    }
+    const valid = object && typeof message.method === 'string';
     if (!valid) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
-    if (!('id' in message)) return null;
+    if (!('id' in message)) {
+      // A call the client cancels no longer waits for its form.
+      if (message.method === 'notifications/cancelled' && message.params) {
+        const cancel = approvals.get(message.params.requestId);
+        if (cancel) cancel();
+      }
+      return null;
+    }
     const method = methods[message.method];
     if (!method) return { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } };
     try {
-      return { jsonrpc: '2.0', id: message.id, result: await method(message.params || {}) };
+      return { jsonrpc: '2.0', id: message.id, result: await method(message.params || {}, message.id) };
     } catch (error) {
       return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: error.message } };
     }
@@ -428,6 +536,7 @@ function main(argv) {
     logRoot: logRootFor(process.env, os.homedir()),
     now: () => new Date(),
     allowWrites: writesAllowedBy(process.env),
+    toClient: (message) => process.stdout.write(`${JSON.stringify(message)}\n`),
   });
   const send = (answer) => { if (answer) process.stdout.write(`${JSON.stringify(answer)}\n`); };
   readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {

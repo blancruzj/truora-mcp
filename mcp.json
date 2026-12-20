@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "truora": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "truora-mcp@1.1.0"
+      ]
+    }
+  }
+}

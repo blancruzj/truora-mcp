@@ -1,0 +1,56 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_truora-mcp_truora__get_*",
+      "mcp__plugin_truora-mcp_truora__list_*"
+    ],
+    "ask": [
+      "mcp__plugin_truora-mcp_truora__cancel_*",
+      "mcp__plugin_truora-mcp_truora__compute_*",
+      "mcp__plugin_truora-mcp_truora__create_*",
+      "mcp__plugin_truora-mcp_truora__delete_*",
+      "mcp__plugin_truora-mcp_truora__finish_*",
+      "mcp__plugin_truora-mcp_truora__force_*",
+      "mcp__plugin_truora-mcp_truora__link_*",
+      "mcp__plugin_truora-mcp_truora__perform_*",
+      "mcp__plugin_truora-mcp_truora__publish_*",
+      "mcp__plugin_truora-mcp_truora__query_*",
+      "mcp__plugin_truora-mcp_truora__request_*",
+      "mcp__plugin_truora-mcp_truora__restore_*",
+      "mcp__plugin_truora-mcp_truora__send_*",
+      "mcp__plugin_truora-mcp_truora__set_*",
+      "mcp__plugin_truora-mcp_truora__start_*",
+      "mcp__plugin_truora-mcp_truora__stop_*",
+      "mcp__plugin_truora-mcp_truora__unlink_*",
+      "mcp__plugin_truora-mcp_truora__update_*",
+      "mcp__plugin_truora-mcp_truora__validate_*"
+    ],
+    "deny": [
+      "Read(~/.local/state/truora-mcp/**)",
+      "WebFetch(domain:api.account.truora.com)",
+      "WebFetch(domain:api.checks.truora.com)",
+      "WebFetch(domain:api.identity.truora.com)",
+      "WebFetch(domain:api.validations.truora.com)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "network": {
+      "deniedDomains": [
+        "api.truora.com",
+        "api.account.truora.com",
+        "api.checks.truora.com",
+        "api.identity.truora.com",
+        "api.validations.truora.com",
+        "api.connect.truora.com",
+        "flows.truora.com"
+      ]
+    },
+    "filesystem": {
+      "denyRead": [
+        "~/.local/state/truora-mcp"
+      ]
+    }
+  }
+}

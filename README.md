@@ -9,7 +9,8 @@ for working with an AI agent without handing it the personal data of the people 
   only, and refuses a write if one is called anyway.
 - **Reads run freely, writes ask every time.** With writes on, a tool that changes something carries Claude
   Code's `anthropic/requiresUserInteraction` mark, so Claude Code asks before every call in any permission
-  mode. Other clients are offered the reads only.
+  mode. In Cursor, VS Code and any client that shows MCP forms (elicitation), the server sends a form before
+  every write and sends nothing to Truora unless you tick its box and accept. Other clients get the reads only.
 - **A copy before each change.** Before a write changes or deletes a flow, a rule, an action or another
   setting that a read can return, the server reads it as it stands and keeps that copy in your log. If the
   copy cannot be read or kept, nothing is sent.
@@ -20,6 +21,11 @@ for working with an AI agent without handing it the personal data of the people 
 - **No dependencies.** One Node file speaks MCP over stdio; nothing to build or install.
 
 **Truora has a single environment, production.** Every tool, read or write, acts on your live account.
+
+**Also for ZapSign.** [zapsign-mcp](https://github.com/blancruzj/zapsign-mcp) brings ZapSign's e-signature API
+(documents, signers, templates, webhooks) to your agent the same way: reads run freely, writes ask every time,
+a copy is kept before each change, the model sees a filtered copy and you keep the whole answer. It has a
+sandbox server and a read-only production one. Both can be added to the same Claude Code.
 
 This project is unofficial. It is not affiliated with, endorsed by or sponsored by Truora; the name is used
 only to say which API the server talks to. Truora's own documentation is at
@@ -34,13 +40,45 @@ only to say which API the server talks to. Truora's own documentation is at
 
 Pick one:
 
+- **As a Claude Code plugin** (the shortest way in Claude Code). In a session, add this repository as a
+  marketplace and install the plugin from it:
+
+  ```
+  /plugin marketplace add blancruzj/truora-mcp
+  /plugin install truora-mcp@truora-mcp
+  ```
+
+  The plugin adds the server, named `truora`, started from npm at the plugin's version, so skip step 2 of
+  the setup. It takes the key from `TRUORA_API_KEY` in the environment Claude Code starts in; without it,
+  on macOS, from the Keychain (step 1). Writes stay off unless `TRUORA_ALLOW_WRITES=1` is set in that
+  environment too, such as `TRUORA_ALLOW_WRITES=1 claude`. The plugin sets no permission rules or sandbox
+  settings: step 3 still applies, with the plugin's example file. While the plugin is on, Claude Code also
+  puts the repository's `bin/` on the PATH of its shell, so `truora-mcp.js` can run from a Bash command;
+  such a command stays in the sandbox of step 3, which keeps shell commands away from Truora's API (see
+  [Limits](#limits)).
 - **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
-  `npx -y truora-mcp@1.0.1`, which fetches that exact version the first time and reuses it after that.
+  `npx -y truora-mcp@1.1.0`, which fetches that exact version the first time and reuses it after that.
   The version is pinned on purpose: a new release runs only when you change the number. Versions published
   by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
   approves them with 2FA. The first version, 1.0.0, did not come from the workflow: it was published by
   hand, because npm sets up trusted publishing only for a package that already exists.
+- **As a VS Code plugin**, like the Claude Code plugin:
+
+  [![Install the truora-mcp plugin in VS Code](https://img.shields.io/badge/VS_Code-Install_the_truora--mcp_plugin-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Dblancruzj%252Ftruora-mcp%26plugin%3Dtruora-mcp)
+
+  VS Code reads this repository's plugin as it is (agent plugins, in preview): turn on
+  `chat.plugins.enabled` in its settings first.
+- **As a Cursor plugin.** Once it is listed in [Cursor's marketplace](https://cursor.com/marketplace),
+  install it from there. Until then:
+  `git clone https://github.com/blancruzj/truora-mcp ~/.cursor/plugins/local/truora-mcp`, then run
+  **Developer: Reload Window**.
+
+  Both plugins install the server with writes off. For writes, install it with the buttons in
+  [Other clients](#other-clients) instead and turn them on as that section says; each write then asks
+  with a form.
+- **In Cursor or VS Code, without the plugin.** One click with the buttons in [Other clients](#other-clients);
+  with writes on, each write asks with a form.
 - **From source.** Clone the repository and start the server with Node; update it with `git pull`.
 
   ```sh
@@ -48,7 +86,7 @@ Pick one:
   ```
 
   Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
-  `npx -y truora-mcp@1.0.1`.
+  `npx -y truora-mcp@1.1.0`.
 
 ## Setup
 
@@ -71,13 +109,13 @@ One server, named `truora` (the permission rules below use that name):
 
 ```sh
 # Reads only, with the key in the Keychain (macOS)
-claude mcp add --scope user truora -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -- npx -y truora-mcp@1.1.0
 
 # Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
-claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.1.0
 
 # Writes on: each write still asks before it runs
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.1.0
 ```
 
 To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
@@ -88,7 +126,9 @@ tool"). In `dontAsk` mode, which never asks, a write is refused instead.
 
 ### 3. Add the permission rules and the sandbox
 
-Merge [`examples/claude-settings.json`](examples/claude-settings.json) into `~/.claude/settings.json`:
+Merge [`examples/claude-settings.json`](examples/claude-settings.json) into `~/.claude/settings.json`; with
+the plugin, merge [`examples/claude-settings-plugin.json`](examples/claude-settings-plugin.json) instead,
+since Claude Code names a plugin's tools `mcp__plugin_truora-mcp_truora__…`:
 
 - `permissions.allow`: the reads (`get_*`, `list_*`) run without asking.
 - `permissions.ask`: each verb that changes something (`create_*`, `update_*`, `delete_*`, `send_*`…) asks.
@@ -215,9 +255,41 @@ They do not stop:
 
 ## Other clients
 
-The server speaks plain MCP over stdio and works with any client. Only Claude Code honours the
-`requiresUserInteraction` mark, so any other client is offered the reads only, even with
-`TRUORA_ALLOW_WRITES=1`, and a write it calls anyway is refused.
+The server speaks plain MCP over stdio and works with any client. Writes stay off in every client until
+`TRUORA_ALLOW_WRITES=1` is in the server's environment. With writes on, how a write gets your approval
+depends on the client:
+
+- **Claude Code** asks with its own prompt, because the write carries the `requiresUserInteraction` mark.
+- **A client that shows MCP forms (elicitation)**, such as Cursor and VS Code, gets a form from the server
+  before each write. It names the tool and its arguments, says it acts on your live account, and has one
+  yes-or-no field, "Send … to Truora", which starts at No (VS Code shows it as Yes/No, other clients as a
+  box to tick). The write goes only if you answer Yes and submit. No, declining, closing the form, leaving it unanswered for 10 minutes or cancelling the call sends nothing. The form comes from the
+  server, so allowing the tool in the client ("Always allow", an allowlist) does not skip it. While the
+  form waits, the server tells the client every 10 seconds that the call is alive, so it is not dropped
+  after a minute.
+- **Any other client** is offered the reads only, and a write it calls anyway is refused.
+
+To add it to Cursor or VS Code in one click (each button adds the server, started from npm at this version):
+
+[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4xLjAiXX0%3D)
+[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.1.0%22%5D%7D)
+
+- **The key.** The buttons put none in the client's settings. On macOS the server reads it from the
+  Keychain ([step 1](#1-give-it-your-key)); elsewhere, add `TRUORA_API_KEY` to the server's `env` after
+  installing.
+- **Writes.** The buttons install the server with writes off. To turn them on, add
+  `"env": { "TRUORA_ALLOW_WRITES": "1" }` to the server in the client's MCP settings and restart it.
+- **A mode that answers for you.** A client mode that answers questions on its own, such as VS Code's
+  Autopilot, may answer these forms too. Keep it off while writes are on.
+- **The log.** These clients have no rule like those of [step 3](#3-add-the-permission-rules-and-the-sandbox).
+  Keep their agent out of the log folder, where the answers are whole:
+  - Cursor: copy [`examples/cursor-sandbox.json`](examples/cursor-sandbox.json) to `~/.cursor/sandbox.json`
+    (or add its keys to yours). `"readBoundary": "workspace"` makes the agent ask before it reads a file
+    outside the project, and `networkPolicy.deny` keeps its sandboxed commands away from Truora's API.
+  - VS Code: its agent's file tools read only inside the workspace. Do not add the log folder to
+    `chat.additionalReadAccessFolders`, and turn on agent sandboxing for terminal commands.
+
+  Claude Code with the example settings is still the setup that closes it fully.
 
 ## Development
 
@@ -230,9 +302,12 @@ to a temporary folder.
 
 ### Releasing
 
-1. In a pull request, set the new version in `package.json`, in `server.json` (twice) and in the README's
-   `npx` commands. The tests fail until all of them agree.
-2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.0.1`.
+1. In a pull request, set the new version in `package.json`, in `server.json` (twice), in
+   `.claude-plugin/plugin.json` (its `version` and the `npx` command), in `.cursor-plugin/plugin.json`, in
+   `mcp.json` (the `npx` command, which Cursor's and VS Code's plugins start), in the README's `npx`
+   commands and in its install buttons (the failing test prints the links for the new version). The tests
+   fail until all of them agree.
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.1.0`.
 3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
    tests and stages the version on npm through npm's trusted publishing (no token).
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only

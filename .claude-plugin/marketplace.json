@@ -1,0 +1,13 @@
+{
+  "name": "truora-mcp",
+  "description": "The truora-mcp plugin: Truora's API in Claude Code (unofficial).",
+  "owner": {
+    "name": "blancruzj"
+  },
+  "plugins": [
+    {
+      "name": "truora-mcp",
+      "source": "./"
+    }
+  ]
+}
