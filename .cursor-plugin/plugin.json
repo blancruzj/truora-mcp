@@ -1,0 +1,16 @@
+{
+  "name": "truora-mcp",
+  "version": "1.1.0",
+  "description": "Unofficial MCP server for Truora's API: reads run freely, writes are off by default and each one asks first in a form, and the model sees a filtered copy of each answer.",
+  "author": {
+    "name": "blancruzj"
+  },
+  "homepage": "https://github.com/blancruzj/truora-mcp",
+  "repository": "https://github.com/blancruzj/truora-mcp",
+  "license": "MIT",
+  "keywords": [
+    "truora",
+    "identity-verification",
+    "mcp"
+  ]
+}

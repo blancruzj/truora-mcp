@@ -57,14 +57,28 @@ Pick one:
   such a command stays in the sandbox of step 3, which keeps shell commands away from Truora's API (see
   [Limits](#limits)).
 - **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
-  `npx -y truora-mcp@1.0.1`, which fetches that exact version the first time and reuses it after that.
+  `npx -y truora-mcp@1.1.0`, which fetches that exact version the first time and reuses it after that.
   The version is pinned on purpose: a new release runs only when you change the number. Versions published
   by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
   approves them with 2FA. The first version, 1.0.0, did not come from the workflow: it was published by
   hand, because npm sets up trusted publishing only for a package that already exists.
-- **In Cursor or VS Code.** One click with the buttons in [Other clients](#other-clients); with writes on,
-  each write asks with a form.
+- **As a VS Code plugin**, like the Claude Code plugin:
+
+  [![Install the truora-mcp plugin in VS Code](https://img.shields.io/badge/VS_Code-Install_the_truora--mcp_plugin-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Dblancruzj%252Ftruora-mcp%26plugin%3Dtruora-mcp)
+
+  VS Code reads this repository's plugin as it is (agent plugins, in preview): turn on
+  `chat.plugins.enabled` in its settings first.
+- **As a Cursor plugin.** Once it is listed in [Cursor's marketplace](https://cursor.com/marketplace),
+  install it from there. Until then:
+  `git clone https://github.com/blancruzj/truora-mcp ~/.cursor/plugins/local/truora-mcp`, then run
+  **Developer: Reload Window**.
+
+  Both plugins install the server with writes off. For writes, install it with the buttons in
+  [Other clients](#other-clients) instead and turn them on as that section says; each write then asks
+  with a form.
+- **In Cursor or VS Code, without the plugin.** One click with the buttons in [Other clients](#other-clients);
+  with writes on, each write asks with a form.
 - **From source.** Clone the repository and start the server with Node; update it with `git pull`.
 
   ```sh
@@ -72,7 +86,7 @@ Pick one:
   ```
 
   Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
-  `npx -y truora-mcp@1.0.1`.
+  `npx -y truora-mcp@1.1.0`.
 
 ## Setup
 
@@ -95,13 +109,13 @@ One server, named `truora` (the permission rules below use that name):
 
 ```sh
 # Reads only, with the key in the Keychain (macOS)
-claude mcp add --scope user truora -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -- npx -y truora-mcp@1.1.0
 
 # Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
-claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.1.0
 
 # Writes on: each write still asks before it runs
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.0.1
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.1.0
 ```
 
 To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
@@ -257,8 +271,8 @@ depends on the client:
 
 To add it to Cursor or VS Code in one click (each button adds the server, started from npm at this version):
 
-[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4wLjEiXX0%3D)
-[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.0.1%22%5D%7D)
+[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4xLjAiXX0%3D)
+[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.1.0%22%5D%7D)
 
 - **The key.** The buttons put none in the client's settings. On macOS the server reads it from the
   Keychain ([step 1](#1-give-it-your-key)); elsewhere, add `TRUORA_API_KEY` to the server's `env` after
@@ -289,10 +303,11 @@ to a temporary folder.
 ### Releasing
 
 1. In a pull request, set the new version in `package.json`, in `server.json` (twice), in
-   `.claude-plugin/plugin.json` (its `version` and the `npx` command), in the README's `npx` commands and
-   in its install buttons (the failing test prints the links for the new version). The tests fail until
-   all of them agree.
-2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.0.1`.
+   `.claude-plugin/plugin.json` (its `version` and the `npx` command), in `.cursor-plugin/plugin.json`, in
+   `mcp.json` (the `npx` command, which Cursor's and VS Code's plugins start), in the README's `npx`
+   commands and in its install buttons (the failing test prints the links for the new version). The tests
+   fail until all of them agree.
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.1.0`.
 3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
    tests and stages the version on npm through npm's trusted publishing (no token).
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only

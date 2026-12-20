@@ -1,6 +1,6 @@
 {
   "name": "truora-mcp",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Unofficial MCP server for Truora's API in Claude Code: reads run freely, writes are off by default and ask every time, and the model sees a filtered copy of each answer.",
   "author": {
     "name": "blancruzj"
@@ -18,7 +18,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "truora-mcp@1.0.1"
+        "truora-mcp@1.1.0"
       ],
       "env": {
         "TRUORA_API_KEY": "${TRUORA_API_KEY:-}",

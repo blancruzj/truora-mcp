@@ -217,8 +217,29 @@ test('the install buttons start this version, with no key in the link', () => {
     `https://cursor.com/install-mcp?name=truora&config=${encodeURIComponent(Buffer.from(JSON.stringify(config)).toString('base64'))}`,
     `https://vscode.dev/redirect?url=vscode:mcp/install%3F${encodeURIComponent(JSON.stringify({ name: 'truora', type: 'stdio', ...config }))}`,
   ];
+  // And one button installs the whole plugin in VS Code, from this repository's marketplace.
+  const source = new URL(PACKAGE.repository.url.replace(/^git\+/, '')).pathname.replace(/^\/|\.git$/g, '');
+  expected.push(`https://vscode.dev/redirect?url=${encodeURIComponent(`vscode://chat-plugin/install?source=${encodeURIComponent(source)}&plugin=${PACKAGE.name}`)}`);
   const found = [...readme.matchAll(/\((https:\/\/(?:cursor\.com\/install-mcp|vscode\.dev\/redirect)\?[^)\s]+)\)/g)].map((match) => match[1]);
   assert.deepEqual(found.sort(), expected.sort());
+});
+
+// Cursor's plugin (.cursor-plugin/plugin.json) and VS Code's reading of this repository's plugin
+// start the server from mcp.json at the root: the Claude Code plugin's server at this version, with
+// no key, no writes switch and no variable a client might not expand.
+test('the Cursor plugin and mcp.json start the Claude Code plugin\'s server at this version, with no key', () => {
+  const claudePlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
+  const cursorPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), 'utf8'));
+  const shared = JSON.parse(fs.readFileSync(path.join(ROOT, 'mcp.json'), 'utf8'));
+  assert.equal(cursorPlugin.name, PACKAGE.name);
+  assert.match(cursorPlugin.name, /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/);
+  assert.equal(cursorPlugin.version, PACKAGE.version);
+  assert.equal(cursorPlugin.mcpServers, undefined, 'Cursor finds mcp.json at the root by itself');
+  assert.deepEqual(Object.keys(shared), ['mcpServers']);
+  assert.deepEqual(Object.keys(shared.mcpServers), Object.keys(claudePlugin.mcpServers));
+  const { command, args } = claudePlugin.mcpServers.truora;
+  assert.deepEqual(shared.mcpServers.truora, { command, args });
+  assert.doesNotMatch(JSON.stringify(shared), /TRUORA_|\$\{/);
 });
 
 test('a backup is a read whose path the write can fill', () => {
@@ -422,6 +443,16 @@ test('without TRUORA_API_KEY, macOS asks the Keychain for the item truora-mcp an
   assert.deepEqual(asked, ['truora-mcp', 'truora-mcp']);
   assert.equal(keyFor({}, 'linux', refuse), '');
   assert.equal(keyFor({}, 'win32', refuse), '');
+});
+
+test('a variable a client left unexpanded is not taken for the key: the Keychain is asked', () => {
+  const { keyFor } = require(SERVER);
+  for (const left of ['${TRUORA_API_KEY:-}', '${TRUORA_API_KEY}', '${}']) {
+    assert.equal(keyFor({ TRUORA_API_KEY: left }, 'darwin', () => 'from-keychain'), 'from-keychain', left);
+    assert.equal(keyFor({ TRUORA_API_KEY: left }, 'linux', refuse), '', left);
+  }
+  // A real key that merely holds the characters is a key.
+  assert.equal(keyFor({ TRUORA_API_KEY: 'k-${x}' }, 'darwin', refuse), 'k-${x}');
 });
 
 test('with TRUORA_API_KEY and a Keychain item both there, the request carries the variable', async () => {
@@ -1063,6 +1094,7 @@ test('the published files, server.json and glama.json name neither the copyright
     SERVER, path.join(ROOT, 'lib', 'operations.js'), path.join(ROOT, 'lib', 'response-filter.js'),
     path.join(ROOT, 'examples', 'claude-settings.json'), path.join(ROOT, 'examples', 'claude-settings-plugin.json'),
     path.join(ROOT, 'examples', 'cursor-sandbox.json'), path.join(ROOT, '.claude-plugin', 'plugin.json'), path.join(ROOT, '.claude-plugin', 'marketplace.json'),
+    path.join(ROOT, '.cursor-plugin', 'plugin.json'), path.join(ROOT, 'mcp.json'),
     path.join(ROOT, 'README.md'), path.join(ROOT, 'package.json'),
     path.join(ROOT, 'server.json'), path.join(ROOT, 'glama.json'),
     // Not published on npm, but public in the repository.

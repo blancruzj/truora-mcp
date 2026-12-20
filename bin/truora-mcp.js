@@ -195,9 +195,11 @@ const keychainKey = (item) => execFileSync(
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
 );
 // The key: TRUORA_API_KEY when the client sets it, else, on macOS, the Keychain item. Elsewhere
-// there is no Keychain to ask.
+// there is no Keychain to ask. A client that does not expand ${VAR:-} passes it as it is written,
+// and that is no key.
+const given = (value) => typeof value === 'string' && value !== '' && !/^\$\{[^}]*\}$/.test(value);
 const keyFor = (env = process.env, platform = process.platform, keychain = keychainKey) => {
-  if (env[KEY_VARIABLE]) return env[KEY_VARIABLE];
+  if (given(env[KEY_VARIABLE])) return env[KEY_VARIABLE];
   return platform === 'darwin' ? keychain(KEYCHAIN_ITEM) : '';
 };
 // Writes are on only when the variable says 1: any other value, or none, leaves them off.
