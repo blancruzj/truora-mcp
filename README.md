@@ -65,7 +65,7 @@ Pick one:
   hand, because npm sets up trusted publishing only for a package that already exists.
 - **As a VS Code plugin**, like the Claude Code plugin:
 
-  [![Install the truora-mcp plugin in VS Code](https://img.shields.io/badge/VS_Code-Install_the_truora--mcp_plugin-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Dblancruzj%252Ftruora-mcp%26plugin%3Dtruora-mcp)
+  [![Install the truora-mcp plugin in VS Code](https://img.shields.io/badge/VS_Code-Install_the_truora--mcp_plugin-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%253Dblancruzj%252Ftruora-mcp%2526plugin%253Dtruora-mcp)
 
   VS Code reads this repository's plugin as it is (agent plugins, in preview): turn on
   `chat.plugins.enabled` in its settings first.
