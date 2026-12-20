@@ -217,9 +217,16 @@ test('the install buttons start this version, with no key in the link', () => {
     `https://cursor.com/install-mcp?name=truora&config=${encodeURIComponent(Buffer.from(JSON.stringify(config)).toString('base64'))}`,
     `https://vscode.dev/redirect?url=vscode:mcp/install%3F${encodeURIComponent(JSON.stringify({ name: 'truora', type: 'stdio', ...config }))}`,
   ];
-  // And one button installs the whole plugin in VS Code, from this repository's marketplace.
+  // And one button installs the whole plugin in VS Code, from this repository's marketplace. The
+  // vscode.dev redirect lost what came after a literal & (VS Code then said "The plugin link must
+  // specify a plugin name"), so the link's query is encoded whole: VS Code decodes the query before
+  // it reads the parameters, so the encoded & still separates source from plugin.
   const source = new URL(PACKAGE.repository.url.replace(/^git\+/, '')).pathname.replace(/^\/|\.git$/g, '');
-  expected.push(`https://vscode.dev/redirect?url=${encodeURIComponent(`vscode://chat-plugin/install?source=${encodeURIComponent(source)}&plugin=${PACKAGE.name}`)}`);
+  const pluginLink = `vscode://chat-plugin/install?${encodeURIComponent(`source=${source}&plugin=${PACKAGE.name}`)}`;
+  assert.doesNotMatch(pluginLink.split('?')[1], /[&=]/);
+  const read = new URLSearchParams(decodeURIComponent(pluginLink.split('?')[1]));
+  assert.deepEqual([read.getAll('source'), read.getAll('plugin')], [[source], [PACKAGE.name]]);
+  expected.push(`https://vscode.dev/redirect?url=${encodeURIComponent(pluginLink)}`);
   const found = [...readme.matchAll(/\((https:\/\/(?:cursor\.com\/install-mcp|vscode\.dev\/redirect)\?[^)\s]+)\)/g)].map((match) => match[1]);
   assert.deepEqual(found.sort(), expected.sort());
 });
