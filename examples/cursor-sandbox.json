@@ -1,0 +1,14 @@
+{
+  "readBoundary": "workspace",
+  "networkPolicy": {
+    "deny": [
+      "api.truora.com",
+      "api.account.truora.com",
+      "api.checks.truora.com",
+      "api.identity.truora.com",
+      "api.validations.truora.com",
+      "api.connect.truora.com",
+      "flows.truora.com"
+    ]
+  }
+}

@@ -9,7 +9,8 @@ for working with an AI agent without handing it the personal data of the people 
   only, and refuses a write if one is called anyway.
 - **Reads run freely, writes ask every time.** With writes on, a tool that changes something carries Claude
   Code's `anthropic/requiresUserInteraction` mark, so Claude Code asks before every call in any permission
-  mode. Other clients are offered the reads only.
+  mode. In Cursor, VS Code and any client that shows MCP forms (elicitation), the server sends a form before
+  every write and sends nothing to Truora unless you tick its box and accept. Other clients get the reads only.
 - **A copy before each change.** Before a write changes or deletes a flow, a rule, an action or another
   setting that a read can return, the server reads it as it stands and keeps that copy in your log. If the
   copy cannot be read or kept, nothing is sent.
@@ -62,7 +63,8 @@ Pick one:
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
   approves them with 2FA. The first version, 1.0.0, did not come from the workflow: it was published by
   hand, because npm sets up trusted publishing only for a package that already exists.
-- **In Cursor or VS Code, reads only.** One click with the buttons in [Other clients](#other-clients).
+- **In Cursor or VS Code.** One click with the buttons in [Other clients](#other-clients); with writes on,
+  each write asks with a form.
 - **From source.** Clone the repository and start the server with Node; update it with `git pull`.
 
   ```sh
@@ -239,9 +241,19 @@ They do not stop:
 
 ## Other clients
 
-The server speaks plain MCP over stdio and works with any client. Only Claude Code honours the
-`requiresUserInteraction` mark, so any other client is offered the reads only, even with
-`TRUORA_ALLOW_WRITES=1`, and a write it calls anyway is refused.
+The server speaks plain MCP over stdio and works with any client. Writes stay off in every client until
+`TRUORA_ALLOW_WRITES=1` is in the server's environment. With writes on, how a write gets your approval
+depends on the client:
+
+- **Claude Code** asks with its own prompt, because the write carries the `requiresUserInteraction` mark.
+- **A client that shows MCP forms (elicitation)**, such as Cursor and VS Code, gets a form from the server
+  before each write. It names the tool and its arguments, says it acts on your live account, and has one
+  box, "Send … to Truora". The write goes only if you tick the box and accept. Declining, closing the form,
+  leaving it unanswered for 10 minutes or cancelling the call sends nothing. The form comes from the
+  server, so allowing the tool in the client ("Always allow", an allowlist) does not skip it. While the
+  form waits, the server tells the client every 10 seconds that the call is alive, so it is not dropped
+  after a minute.
+- **Any other client** is offered the reads only, and a write it calls anyway is refused.
 
 To add it to Cursor or VS Code in one click (each button adds the server, started from npm at this version):
 
@@ -251,9 +263,19 @@ To add it to Cursor or VS Code in one click (each button adds the server, starte
 - **The key.** The buttons put none in the client's settings. On macOS the server reads it from the
   Keychain ([step 1](#1-give-it-your-key)); elsewhere, add `TRUORA_API_KEY` to the server's `env` after
   installing.
-- **The log.** These clients have no rule like those of [step 3](#3-add-the-permission-rules-and-the-sandbox),
-  so nothing keeps their agent's own file and shell tools out of the log folder, where the answers are
-  whole. Claude Code with the example settings is the setup that closes it.
+- **Writes.** The buttons install the server with writes off. To turn them on, add
+  `"env": { "TRUORA_ALLOW_WRITES": "1" }` to the server in the client's MCP settings and restart it.
+- **A mode that answers for you.** A client mode that answers questions on its own, such as VS Code's
+  Autopilot, may answer these forms too. Keep it off while writes are on.
+- **The log.** These clients have no rule like those of [step 3](#3-add-the-permission-rules-and-the-sandbox).
+  Keep their agent out of the log folder, where the answers are whole:
+  - Cursor: copy [`examples/cursor-sandbox.json`](examples/cursor-sandbox.json) to `~/.cursor/sandbox.json`
+    (or add its keys to yours). `"readBoundary": "workspace"` makes the agent ask before it reads a file
+    outside the project, and `networkPolicy.deny` keeps its sandboxed commands away from Truora's API.
+  - VS Code: its agent's file tools read only inside the workspace. Do not add the log folder to
+    `chat.additionalReadAccessFolders`, and turn on agent sandboxing for terminal commands.
+
+  Claude Code with the example settings is still the setup that closes it fully.
 
 ## Development
 
