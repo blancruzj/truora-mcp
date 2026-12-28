@@ -342,41 +342,23 @@ function createServer({
   }
 
   // The same approval for a modern client, which this server never sends a request: the call is
-  // answered with the form (input_required) and a state that only this process can have signed,
-  // naming this tool, a nonce and when it lapses; the arguments the form showed stay here, under
-  // that nonce, and never travel in the state. The client calls again with the user's answer
-  // and that state. An approval is good for one call, the one it names, for as long as a legacy
-  // form waits; a state that is forged, for another call, lapsed or already used sends nothing.
-  const stateKey = crypto.randomBytes(32);
+  // answered with the form (input_required) and a state that is only a random name for what the
+  // form showed (this tool, these arguments, when it lapses), which stays here. The client calls
+  // again with the user's answer and that state. An approval is good for one call, the one it
+  // names, for as long as a legacy form waits; a state this process did not give, for another
+  // call, lapsed or already used sends nothing.
   const asking = new Map();
   const spent = new Map();
-  const sign = (payload) => crypto.createHmac('sha256', stateKey).update(payload).digest('base64url');
   const forget = (time) => {
-    for (const [nonce, lapses] of spent) if (lapses < time) spent.delete(nonce);
-    for (const [nonce, held] of asking) if (held.lapses < time) asking.delete(nonce);
+    for (const [name, lapses] of spent) if (lapses < time) spent.delete(name);
+    for (const [name, held] of asking) if (held.lapses < time) asking.delete(name);
   };
   function stateFor(op, args) {
     const time = now().getTime();
     forget(time);
-    const nonce = crypto.randomBytes(16).toString('base64url');
-    const lapses = time + approvalMs;
-    asking.set(nonce, { args: canonical(args), lapses });
-    const payload = Buffer.from(JSON.stringify({ tool: op.name, server: serverInfo.name, lapses, nonce })).toString('base64url');
-    return `${payload}.${sign(payload)}`;
-  }
-  function readState(text) {
-    if (typeof text !== 'string') return null;
-    const [payload, mac, ...rest] = text.split('.');
-    if (!payload || !mac || rest.length > 0) return null;
-    const expected = Buffer.from(sign(payload));
-    const given = Buffer.from(mac);
-    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
-    try {
-      const state = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-      return isObject(state) ? state : null;
-    } catch {
-      return null;
-    }
+    const name = crypto.randomBytes(24).toString('base64url');
+    asking.set(name, { tool: op.name, args: canonical(args), lapses: time + approvalMs });
+    return name;
   }
   function approvalInRetry(op, args, params, who) {
     const ask = () => ({
@@ -386,20 +368,19 @@ function createServer({
     });
     if (params.requestState === undefined) return ask();
     const refused = refusal(op);
-    const state = readState(params.requestState);
-    if (!state) return refused('its approval does not come from this server (call the tool again for a new form)');
-    if (state.tool !== op.name || state.server !== serverInfo.name) return refused('its approval was given for another call');
+    const name = params.requestState;
+    if (typeof name === 'string' && spent.has(name)) return refused('its approval was already used once');
+    const held = typeof name === 'string' ? asking.get(name) : undefined;
+    if (!held) return refused('its approval does not come from this server, or has lapsed (call the tool again for a new form)');
+    if (held.tool !== op.name || held.args !== canonical(args)) return refused('its approval was given for another call');
     const time = now().getTime();
-    if (!(time <= state.lapses)) return refused(`its approval is older than ${Math.round(approvalMs / 60000)} minutes (call the tool again for a new form)`);
-    if (spent.has(state.nonce)) return refused('its approval was already used once');
-    const held = asking.get(state.nonce);
-    if (!held || held.args !== canonical(args)) return refused('its approval was given for another call');
+    if (!(time <= held.lapses)) return refused(`its approval is older than ${Math.round(approvalMs / 60000)} minutes (call the tool again for a new form)`);
     const result = isObject(params.inputResponses) ? params.inputResponses.confirm : undefined;
     // An answer that is missing is asked for again, with a new form.
     if (!isObject(result)) return ask();
     forget(time);
-    asking.delete(state.nonce);
-    spent.set(state.nonce, state.lapses);
+    asking.delete(name);
+    spent.set(name, held.lapses);
     return verdict(op, result);
   }
 

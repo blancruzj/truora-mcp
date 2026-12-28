@@ -1510,15 +1510,14 @@ test('an approval for other arguments, another tool, a forged one or one from an
   const { server, asked } = modernServer();
   const args = { check_id: CHECK_ID };
   const { requestState } = (await modernTool(server, 'delete_check', args)).result;
-  const [payload, mac] = requestState.split('.');
-  const forged = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-  forged.lapses += 60 * 60 * 1000;
+  const forged = `${requestState.slice(0, -1)}${requestState.endsWith('A') ? 'B' : 'A'}`;
   const otherState = (await modernTool(modernServer().server, 'delete_check', args)).result.requestState;
   for (const [name, callArgs, state, said] of [
     ['delete_check', { check_id: 'CHKffffffffffffffffffffffffffffffff' }, requestState, /another call/],
     ['delete_rule', { rule_id: RULE_ID }, requestState, /another call/],
-    ['delete_check', args, `${Buffer.from(JSON.stringify(forged)).toString('base64url')}.${mac}`, /does not come from this server/],
+    ['delete_check', args, forged, /does not come from this server/],
     ['delete_check', args, 'not-a-state', /does not come from this server/],
+    ['delete_check', args, 42, /does not come from this server/],
     ['delete_check', args, otherState, /does not come from this server/],
   ]) {
     const r = await modernTool(server, name, callArgs, { inputResponses: approve, requestState: state }, {}, 2);
