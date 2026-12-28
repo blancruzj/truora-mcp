@@ -30,7 +30,12 @@
 // server sends nothing, reads no key and writes no file.
 //
 // MCP is spoken by hand (JSON-RPC, one object per line): there is no package to install or
-// build, and nothing but Node.
+// build, and nothing but Node. Both eras of the protocol are served. A modern client (protocol
+// 2026-07-28) says its version, capabilities and name in each request's _meta and is answered
+// statelessly; it can ask server/discover what this server speaks, and its form comes back as
+// the call's result (input_required), the client calling again with the user's answer. A legacy
+// client (2024-11-05 to 2025-11-25) opens with initialize, and its form is a request this server
+// sends while the call waits.
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -52,15 +57,43 @@ const WRITES_VARIABLE = 'TRUORA_ALLOW_WRITES';
 const logRootFor = (env, home) => path.join(
   env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(home, '.local', 'state'), 'truora-mcp',
 );
-const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+// The protocol versions served: modern ones per request, legacy ones after initialize.
+const MODERN_VERSIONS = ['2026-07-28'];
+const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const META = 'io.modelcontextprotocol/';
+// How long a modern client may keep the list of tools, or this server's description, before
+// asking again: they change only with a new version of the server.
+const LIST_TTL_MS = 60 * 60 * 1000;
 const TIMEOUT_MS = 30000;
 const LOG_DAYS = 30;
 // How long a write waits for the user to answer its form, and how often meanwhile the client
 // hears that the call is still alive (some clients give up on a silent call after a minute).
 const APPROVAL_MS = 10 * 60 * 1000;
 const PROGRESS_MS = 10 * 1000;
-// Elicitation came with this version of the protocol.
+// Elicitation came with this version of the protocol, and its `mode` field with the next.
 const FORMS_SINCE = '2025-06-18';
+const MODES_SINCE = '2025-11-25';
+// `elicitation: {}` means forms; a client that lists its modes must list `form`.
+const offersForms = (offered) => offered !== null && typeof offered === 'object' && !Array.isArray(offered)
+  && (Object.hasOwn(offered, 'form') || !Object.hasOwn(offered, 'url'));
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// A JSON value written with its keys in order, so that the same arguments give the same digest.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (isObject(value)) return `{${Object.keys(value).sort().map((name) => `${JSON.stringify(name)}:${canonical(value[name])}`).join(',')}}`;
+  return JSON.stringify(value) ?? 'null';
+}
+const digestOf = (value) => crypto.createHash('sha256').update(canonical(value)).digest('base64url');
+
+// An error answered as a JSON-RPC error rather than as a tool result.
+class ProtocolError extends Error {
+  constructor(code, message, data) {
+    super(message);
+    this.code = code;
+    this.data = data;
+  }
+}
 
 // What goes into the path of a request. Truora's ids are letters, digits and underscores
 // (IDP…, IPF…, RUL…); an account id may be a CURP, a user is named by an email, a role or a
@@ -230,18 +263,43 @@ function createServer({
 }) {
   const byName = new Map(OPERATIONS.map((op) => [op.name, op]));
 
-  // Who is on the other end, as it said in `initialize`. Claude Code asks the user before a tool
-  // that carries the asks-first mark or matches an ask rule. A client that declared form
-  // elicitation can show the user a form, so this server asks there itself. Another client has
-  // neither, so it is offered the reads only and a write it calls anyway is refused.
-  let client = '';
-  let showsForms = false;
-  const asksFirst = () => client === 'claude-code';
-  const confirmsInForm = () => !asksFirst() && showsForms && typeof toClient === 'function';
+  const serverInfo = { name: 'truora-mcp', version: PACKAGE_VERSION };
+
+  // Who is on the other end: a modern client says it in each request, a legacy one said it once,
+  // in initialize (`session`). Claude Code asks the user before a tool that carries the
+  // asks-first mark or matches an ask rule. A client that declared form elicitation can show the
+  // user a form, so this server asks there itself. Another client has neither, so it is offered
+  // the reads only and a write it calls anyway is refused.
+  const session = { modern: false, client: '', showsForms: false, version: '' };
+  const asksFirst = (who) => who.client === 'claude-code';
+  const confirmsInForm = (who) => !asksFirst(who) && who.showsForms && (who.modern || typeof toClient === 'function');
   // A write is offered only when writes were turned on (TRUORA_ALLOW_WRITES=1) and the user
   // approves each such call: in Claude Code's prompt, or in this server's form.
   const writesOn = allowWrites === true;
-  const writesAllowed = () => writesOn && (asksFirst() || confirmsInForm());
+  const writesAllowed = (who) => writesOn && (asksFirst(who) || confirmsInForm(who));
+
+  // The form that asks the user to approve one write, the same in both eras.
+  function formFor(op, args, version) {
+    const summary = op.description.split(/(?<=\.)\s/)[0];
+    return {
+      ...(version >= MODES_SINCE ? { mode: 'form' } : {}),
+      message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
+      requestedSchema: {
+        type: 'object',
+        properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
+        required: ['confirm'],
+      },
+    };
+  }
+  const refusal = (op) => (why) => failure(`${op.name} was not approved: ${why}, so nothing was sent.`);
+  // What the user answered, as the agent is told it. Null when the user said Yes.
+  function verdict(op, result) {
+    const refused = refusal(op);
+    if (result.action === 'accept' && isObject(result.content) && result.content.confirm === true) return null;
+    if (result.action === 'accept') return refused('the user accepted its form without ticking the box');
+    if (result.action === 'decline') return refused('the user declined it');
+    return refused('the user closed its form');
+  }
 
   // Requests this server sends the client (elicitation/create), each waiting for its answer, and
   // the approval each tools/call is waiting for, so that a call the client cancels drops it.
@@ -257,17 +315,7 @@ function createServer({
     asked += 1;
     const id = `truora-mcp-approval-${asked}`;
     const answered = new Promise((resolve) => answers.set(id, resolve));
-    const summary = op.description.split(/(?<=\.)\s/)[0];
-    toClient({
-      jsonrpc: '2.0', id, method: 'elicitation/create', params: {
-        message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
-        requestedSchema: {
-          type: 'object',
-          properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
-          required: ['confirm'],
-        },
-      },
-    });
+    toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: formFor(op, args, session.version) });
     // While the user reads the form, the client hears every so often that the call is alive.
     const meta = params._meta;
     const progressToken = meta && (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') ? meta.progressToken : undefined;
@@ -287,15 +335,62 @@ function createServer({
     clearTimeout(timer);
     answers.delete(id);
     approvals.delete(requestId);
-    const refused = (why) => failure(`${op.name} was not approved: ${why}, so nothing was sent.`);
+    const refused = refusal(op);
     if (outcome.expired) return refused(`the user did not answer its form within ${Math.round(approvalMs / 60000)} minutes`);
     if (outcome.cancelled) return refused('the call was cancelled');
     if (outcome.error) return refused(`the client could not show its form (${outcome.error.message || 'error'})`);
-    const result = outcome.result || {};
-    if (result.action === 'accept' && result.content && result.content.confirm === true) return null;
-    if (result.action === 'accept') return refused('the user accepted its form without ticking the box');
-    if (result.action === 'decline') return refused('the user declined it');
-    return refused('the user closed its form');
+    return verdict(op, isObject(outcome.result) ? outcome.result : {});
+  }
+
+  // The same approval for a modern client, which this server never sends a request: the call is
+  // answered with the form (input_required) and a state that only this process can have signed,
+  // naming this tool, a digest of these arguments and when it lapses. The client calls again
+  // with the user's answer and that state. An approval is good for one call, the one it names,
+  // for as long as a legacy form waits; a state that is forged, for another call, lapsed or
+  // already used sends nothing.
+  const stateKey = crypto.randomBytes(32);
+  const spent = new Map();
+  const sign = (payload) => crypto.createHmac('sha256', stateKey).update(payload).digest('base64url');
+  function stateFor(op, args) {
+    const payload = Buffer.from(JSON.stringify({
+      tool: op.name, server: serverInfo.name, args: digestOf(args), lapses: now().getTime() + approvalMs, nonce: crypto.randomBytes(16).toString('base64url'),
+    })).toString('base64url');
+    return `${payload}.${sign(payload)}`;
+  }
+  function readState(text) {
+    if (typeof text !== 'string') return null;
+    const [payload, mac, ...rest] = text.split('.');
+    if (!payload || !mac || rest.length > 0) return null;
+    const expected = Buffer.from(sign(payload));
+    const given = Buffer.from(mac);
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
+    try {
+      const state = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      return isObject(state) ? state : null;
+    } catch {
+      return null;
+    }
+  }
+  function approvalInRetry(op, args, params, who) {
+    const ask = () => ({
+      resultType: 'input_required',
+      inputRequests: { confirm: { method: 'elicitation/create', params: formFor(op, args, who.version) } },
+      requestState: stateFor(op, args),
+    });
+    if (params.requestState === undefined) return ask();
+    const refused = refusal(op);
+    const state = readState(params.requestState);
+    if (!state) return refused('its approval does not come from this server (call the tool again for a new form)');
+    if (state.tool !== op.name || state.server !== serverInfo.name || state.args !== digestOf(args)) return refused('its approval was given for another call');
+    const time = now().getTime();
+    if (!(time <= state.lapses)) return refused(`its approval is older than ${Math.round(approvalMs / 60000)} minutes (call the tool again for a new form)`);
+    if (spent.has(state.nonce)) return refused('its approval was already used once');
+    const result = isObject(params.inputResponses) ? params.inputResponses.confirm : undefined;
+    // An answer that is missing is asked for again, with a new form.
+    if (!isObject(result)) return ask();
+    for (const [nonce, lapses] of spent) if (lapses < time) spent.delete(nonce);
+    spent.set(state.nonce, state.lapses);
+    return verdict(op, result);
   }
 
   // One request. A GET that Truora redirects within its own host is asked once more; a GET
@@ -374,14 +469,17 @@ function createServer({
     }
   }
 
-  async function callTool(params, requestId) {
+  async function callTool(params, requestId, who = session) {
     const op = byName.get(params.name);
     if (!op) return failure(`There is no tool '${params.name}' here.`);
     if (!reads(op) && !writesOn) {
       return failure(`${op.name} changes something at Truora, and writes are off: only the reads are available. To turn writes on, start this server with ${WRITES_VARIABLE}=1 in its environment (with Claude Code: claude mcp add ... -e ${WRITES_VARIABLE}=1 ...); each write then runs only after the user approves that call, in Claude Code or in a form from a client that can show one.`);
     }
-    if (!reads(op) && !writesAllowed()) {
-      return failure(`${op.name} is not a read, so it is offered only to a client that has the user approve each such call: Claude Code, or a client that can show the user a form (MCP elicitation). From this client only the reads are available.`);
+    if (!reads(op) && !writesAllowed(who)) {
+      const why = `${op.name} is not a read, so it is offered only to a client that has the user approve each such call: Claude Code, or a client that can show the user a form (MCP elicitation). From this client only the reads are available.`;
+      // A modern client is told, as the protocol has it, which capability it did not declare.
+      if (who.modern) throw new ProtocolError(-32021, why, { requiredCapabilities: { elicitation: { form: {} } } });
+      return failure(why);
     }
     const args = params.arguments === undefined ? {} : params.arguments;
     const wrong = problem(op, args);
@@ -408,8 +506,8 @@ function createServer({
 
     // Outside Claude Code, the user approves this very call in a form before anything leaves,
     // the copy below included.
-    if (!reads(op) && !asksFirst()) {
-      const refused = await approval(op, args, params, requestId);
+    if (!reads(op) && !asksFirst(who)) {
+      const refused = who.modern ? approvalInRetry(op, args, params, who) : await approval(op, args, params, requestId);
       if (refused) return refused;
     }
 
@@ -475,24 +573,51 @@ function createServer({
     return { content: [{ type: 'text', text: `${JSON.stringify(op.item ? listed(seen, op.item) : seen, null, 2)}\n\n${kept.note}` }] };
   }
 
+  const listFor = (who) => OPERATIONS.filter((op) => reads(op) || writesAllowed(who)).map(definition);
+  // What this server speaks, for a modern client that asks before anything else (or probes to
+  // learn whether this server is modern at all).
+  const discover = () => ({
+    supportedVersions: MODERN_VERSIONS,
+    capabilities: { tools: {} },
+    ttlMs: LIST_TTL_MS,
+    cacheScope: 'public',
+  });
   const methods = {
     initialize: (params) => {
-      client = params.clientInfo && typeof params.clientInfo.name === 'string' ? params.clientInfo.name : '';
-      const protocolVersion = PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0];
-      // `elicitation: {}` means forms; a client that lists its modes must list `form`.
-      const offered = params.capabilities && params.capabilities.elicitation;
-      showsForms = protocolVersion >= FORMS_SINCE && offered !== null && typeof offered === 'object' && !Array.isArray(offered)
-        && (Object.hasOwn(offered, 'form') || !Object.hasOwn(offered, 'url'));
-      return {
-        protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: { name: 'truora-mcp', version: PACKAGE_VERSION },
-      };
+      session.client = isObject(params.clientInfo) && typeof params.clientInfo.name === 'string' ? params.clientInfo.name : '';
+      const protocolVersion = LEGACY_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : LEGACY_VERSIONS[0];
+      session.version = protocolVersion;
+      session.showsForms = protocolVersion >= FORMS_SINCE && offersForms(params.capabilities && params.capabilities.elicitation);
+      return { protocolVersion, capabilities: { tools: {} }, serverInfo };
     },
     ping: () => ({}),
-    'tools/list': () => ({ tools: OPERATIONS.filter((op) => reads(op) || writesAllowed()).map(definition) }),
+    'tools/list': () => ({ tools: listFor(session) }),
     'tools/call': callTool,
   };
+  // A modern request: every result says what it is (complete, or input_required for a form) and
+  // which server answered it. The list depends on what the client can approve, so it is kept
+  // per client (private).
+  const modernMethods = {
+    'tools/list': (params, id, who) => ({ tools: listFor(who), ttlMs: LIST_TTL_MS, cacheScope: 'private' }),
+    'tools/call': callTool,
+  };
+  const answered = (id, result) => ({
+    jsonrpc: '2.0', id, result: { resultType: 'complete', ...result, _meta: { ...(isObject(result._meta) ? result._meta : {}), [`${META}serverInfo`]: serverInfo } },
+  });
+  const rejected = (id, code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
+  async function modern(message, params, meta) {
+    const version = meta[`${META}protocolVersion`];
+    if (!MODERN_VERSIONS.includes(version)) return rejected(message.id, -32022, 'Unsupported protocol version', { supported: MODERN_VERSIONS, requested: version });
+    const capabilities = meta[`${META}clientCapabilities`];
+    if (!isObject(capabilities)) return rejected(message.id, -32602, `Invalid params: _meta must carry ${META}clientCapabilities`);
+    const info = meta[`${META}clientInfo`];
+    const who = {
+      modern: true, version, client: isObject(info) && typeof info.name === 'string' ? info.name : '', showsForms: offersForms(capabilities.elicitation),
+    };
+    const method = modernMethods[message.method];
+    if (!method) return rejected(message.id, -32601, `Method not found: ${message.method}`);
+    return answered(message.id, await method(params, message.id, who));
+  }
 
   async function handle(message) {
     const object = message !== null && typeof message === 'object' && !Array.isArray(message);
@@ -513,12 +638,17 @@ function createServer({
       }
       return null;
     }
-    const method = methods[message.method];
-    if (!method) return { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } };
+    const params = isObject(message.params) ? message.params : {};
     try {
-      return { jsonrpc: '2.0', id: message.id, result: await method(message.params || {}, message.id) };
+      // Asked in either era, before anything else or not at all.
+      if (message.method === 'server/discover') return answered(message.id, discover());
+      if (isObject(params._meta) && Object.hasOwn(params._meta, `${META}protocolVersion`)) return await modern(message, params, params._meta);
+      const method = methods[message.method];
+      if (!method) return rejected(message.id, -32601, `Method not found: ${message.method}`);
+      return { jsonrpc: '2.0', id: message.id, result: await method(params, message.id) };
     } catch (error) {
-      return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: error.message } };
+      if (error instanceof ProtocolError) return rejected(message.id, error.code, error.message, error.data);
+      return rejected(message.id, -32603, error.message);
     }
   }
 

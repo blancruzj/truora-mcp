@@ -89,9 +89,10 @@ test("package.json, server.json and the README's npx commands give one version",
   }
 });
 
-test('a protocol version it does not know is answered with the newest it knows', async () => {
+test('a protocol version it does not know is answered with the newest legacy one it knows', async () => {
   const r = await call(quiet(), 'initialize', { protocolVersion: '1999-01-01', capabilities: {} });
-  assert.equal(r.result.protocolVersion, '2025-06-18');
+  assert.equal(r.result.protocolVersion, '2025-11-25');
+  assert.equal((await call(quiet(), 'initialize', { protocolVersion: '2025-11-25', capabilities: {} })).result.protocolVersion, '2025-11-25');
 });
 
 test('a notification gets no answer, ping gets an empty one, an unknown method -32601', async () => {
@@ -1334,3 +1335,277 @@ test('the Cursor example keeps reads in the project and denies the hosts the Cla
   assert.deepEqual(cursor.networkPolicy.deny, EXAMPLES[0].settings.sandbox.network.deniedDomains);
   assert.deepEqual(Object.keys(cursor).sort(), ['networkPolicy', 'readBoundary']);
 });
+
+// The modern protocol (2026-07-28): there is no initialize. Each request says its version, its
+// capabilities and its client in _meta, every result says what it is and who answered, and a
+// write's form comes back as the call's result; the client calls again with the user's answer.
+const MODERN = '2026-07-28';
+const modernMeta = ({ capabilities = { elicitation: { form: {} } }, name = 'Visual Studio Code', version = MODERN } = {}) => ({
+  'io.modelcontextprotocol/protocolVersion': version,
+  'io.modelcontextprotocol/clientCapabilities': capabilities,
+  ...(name === null ? {} : { 'io.modelcontextprotocol/clientInfo': { name, version: '1' } }),
+});
+const modernCall = (server, method, params = {}, meta = {}, id = 1) => call(server, method, { ...params, _meta: modernMeta(meta) }, id);
+const modernTool = (server, name, args, extra = {}, meta = {}, id = 1) => modernCall(server, 'tools/call', { name, arguments: args, ...extra }, meta, id);
+const modernServer = (over = {}) => {
+  const asked = [];
+  const out = [];
+  const server = quiet({
+    allowWrites: true,
+    readKey: () => 'k-123456789',
+    toClient: (message) => out.push(message),
+    fetch: async (url, init) => { asked.push(`${init.method} ${url}`); return reply(200, init.method === 'GET' ? { rule_id: RULE_ID, name: 'Webhook prod' } : { ok: true })(); },
+    ...over,
+  });
+  return { server, asked, out };
+};
+const SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
+const confirmOf = (r) => r.result.inputRequests.confirm;
+const approve = { confirm: { action: 'accept', content: { confirm: true } } };
+const DELETE_CHECK = `DELETE https://api.checks.truora.com/v1/checks/${CHECK_ID}`;
+
+test('server/discover says what the server speaks, with or without initialize, in either era', async () => {
+  for (const params of [{}, { _meta: modernMeta() }, { _meta: modernMeta({ version: '2099-01-01' }) }]) {
+    const r = await call(quiet(), 'server/discover', params);
+    assert.equal(r.result.resultType, 'complete');
+    assert.deepEqual(r.result.supportedVersions, [MODERN]);
+    assert.deepEqual(r.result.capabilities, { tools: {} });
+    assert.deepEqual(r.result._meta[SERVER_INFO], { name: 'truora-mcp', version: PACKAGE.version });
+    assert.ok(Number.isInteger(r.result.ttlMs) && r.result.ttlMs >= 0);
+    assert.equal(r.result.cacheScope, 'public');
+  }
+  const legacy = await claude();
+  assert.deepEqual((await call(legacy, 'server/discover')).result.supportedVersions, [MODERN]);
+});
+
+test('a modern request in a version it does not speak gets UnsupportedProtocolVersion and sends nothing', async () => {
+  const r = await modernTool(quiet({ allowWrites: true }), 'delete_check', { check_id: CHECK_ID }, {}, { version: '2099-01-01' });
+  assert.deepEqual(r.error, { code: -32022, message: 'Unsupported protocol version', data: { supported: [MODERN], requested: '2099-01-01' } });
+});
+
+test('a modern request without its capabilities is invalid', async () => {
+  const meta = modernMeta();
+  delete meta['io.modelcontextprotocol/clientCapabilities'];
+  const r = await call(quiet(), 'tools/list', { _meta: meta });
+  assert.equal(r.error.code, -32602);
+  assert.match(r.error.message, /clientCapabilities/);
+});
+
+test('a modern list needs no initialize, says it is complete, how long to keep it, and who answered', async () => {
+  const r = await modernCall(quiet({ allowWrites: true }), 'tools/list');
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.tools.length, OPERATIONS.length);
+  assert.ok(Number.isInteger(r.result.ttlMs) && r.result.ttlMs > 0);
+  assert.equal(r.result.cacheScope, 'private');
+  assert.equal(r.result._meta[SERVER_INFO].name, 'truora-mcp');
+});
+
+test('a modern list offers what the client can approve, with writes on, in the order the legacy list has', async () => {
+  const names = async (meta, over = { allowWrites: true }) => (await modernCall(quiet(over), 'tools/list', {}, meta)).result.tools.map((row) => row.name);
+  const legacy = (await call(await claude(), 'tools/list')).result.tools.map((row) => row.name);
+  const reads = READS.map((op) => op.name).sort((a, b) => legacy.indexOf(a) - legacy.indexOf(b));
+  assert.deepEqual(await names({}), legacy);
+  assert.deepEqual(await names({ capabilities: { elicitation: {} } }), legacy);
+  assert.deepEqual(await names({ capabilities: {}, name: 'claude-code' }), legacy);
+  assert.deepEqual(await names({ capabilities: {} }), reads);
+  assert.deepEqual(await names({ capabilities: { elicitation: { url: {} } } }), reads);
+  assert.deepEqual(await names({ capabilities: { elicitation: {} }, name: null }), legacy);
+  assert.deepEqual(await names({}, {}), reads);
+  assert.deepEqual(await names({ name: 'claude-code' }, {}), reads);
+});
+
+test('the legacy results stay as they were: no resultType and no serverInfo in _meta', async () => {
+  const r = await call(await claude(), 'tools/list');
+  assert.equal(r.result.resultType, undefined);
+  assert.equal(r.result._meta, undefined);
+});
+
+test('ping and initialize are not modern methods', async () => {
+  assert.equal((await modernCall(quiet(), 'ping')).error.code, -32601);
+  assert.equal((await modernCall(quiet(), 'initialize', { protocolVersion: MODERN, capabilities: {} })).error.code, -32601);
+});
+
+test('with writes on, a modern client that can approve nothing is told which capability a write needs, and nothing is sent', async () => {
+  const r = await modernTool(quiet({ allowWrites: true }), 'delete_check', { check_id: CHECK_ID }, {}, { capabilities: {} });
+  assert.equal(r.error.code, -32021);
+  assert.deepEqual(r.error.data, { requiredCapabilities: { elicitation: { form: {} } } });
+});
+
+test('with writes off, a modern write is refused as a tool error without a form', async () => {
+  const r = await modernTool(quiet(), 'delete_check', { check_id: CHECK_ID });
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.isError, true);
+  assert.match(text(r), /writes are off/);
+});
+
+test('a modern write answers with its form and sends nothing, not even a request to the client', async () => {
+  const { server, asked, out } = modernServer();
+  const r = await modernTool(server, 'delete_check', { check_id: CHECK_ID });
+  assert.equal(r.result.resultType, 'input_required');
+  assert.equal(r.result._meta[SERVER_INFO].name, 'truora-mcp');
+  assert.equal(typeof r.result.requestState, 'string');
+  const form = confirmOf(r);
+  assert.equal(form.method, 'elicitation/create');
+  assert.equal(form.params.mode, 'form');
+  assert.match(form.params.message, /truora-mcp wants to send delete_check to Truora, on your live account/);
+  assert.ok(form.params.message.includes(CHECK_ID));
+  assert.deepEqual(form.params.requestedSchema.required, ['confirm']);
+  assert.equal(form.params.requestedSchema.properties.confirm.type, 'boolean');
+  assert.equal(form.params.requestedSchema.properties.confirm.default, false);
+  assert.equal(r.result.ttlMs, undefined);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(out, []);
+});
+
+test('called again with Yes and its state, the write goes once', async () => {
+  const { server, asked } = modernServer();
+  const args = { check_id: CHECK_ID };
+  const first = await modernTool(server, 'delete_check', args);
+  const r = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState: first.result.requestState }, {}, 2);
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.isError, undefined);
+  assert.deepEqual(asked, [DELETE_CHECK]);
+});
+
+test('the same arguments in another order are the same call', async () => {
+  const { server, asked } = modernServer();
+  const first = await modernTool(server, 'update_rule', { rule_id: RULE_ID, body: { name: 'x', tags: { a: 1, b: 2 } } });
+  const r = await modernTool(server, 'update_rule', { body: { tags: { b: 2, a: 1 }, name: 'x' }, rule_id: RULE_ID }, { inputResponses: approve, requestState: first.result.requestState }, {}, 2);
+  assert.equal(r.result.isError, undefined, text(r));
+  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'PUT']);
+});
+
+for (const [why, response, said] of [
+  ['the user declines', { action: 'decline' }, /the user declined it/],
+  ['the user closes the form', { action: 'cancel' }, /the user closed its form/],
+  ['the user answers No', { action: 'accept', content: { confirm: false } }, /without ticking the box/],
+  ['the user accepts an empty form', { action: 'accept' }, /without ticking the box/],
+  ['the answer holds text instead of true', { action: 'accept', content: { confirm: 'true' } }, /without ticking the box/],
+]) {
+  test(`modern: when ${why}, nothing is sent and the agent is told`, async () => {
+    const { server, asked } = modernServer();
+    const args = { check_id: CHECK_ID };
+    const first = await modernTool(server, 'delete_check', args);
+    const r = await modernTool(server, 'delete_check', args, { inputResponses: { confirm: response }, requestState: first.result.requestState }, {}, 2);
+    assert.equal(r.result.resultType, 'complete');
+    assert.equal(r.result.isError, true);
+    assert.match(text(r), said);
+    assert.match(text(r), /nothing was sent/);
+    assert.deepEqual(asked, []);
+  });
+}
+
+test('an approval is good for one call only: used again, nothing more is sent', async () => {
+  const { server, asked } = modernServer();
+  const args = { check_id: CHECK_ID };
+  const { requestState } = (await modernTool(server, 'delete_check', args)).result;
+  await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState }, {}, 2);
+  const again = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState }, {}, 3);
+  assert.equal(again.result.isError, true);
+  assert.match(text(again), /already used once/);
+  assert.deepEqual(asked, [DELETE_CHECK]);
+});
+
+test('an approval for other arguments, another tool, a forged one or one from another process sends nothing', async () => {
+  const { server, asked } = modernServer();
+  const args = { check_id: CHECK_ID };
+  const { requestState } = (await modernTool(server, 'delete_check', args)).result;
+  const [payload, mac] = requestState.split('.');
+  const forged = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  forged.args = 'x';
+  const otherState = (await modernTool(modernServer().server, 'delete_check', args)).result.requestState;
+  for (const [name, callArgs, state, said] of [
+    ['delete_check', { check_id: 'CHKffffffffffffffffffffffffffffffff' }, requestState, /another call/],
+    ['delete_rule', { rule_id: RULE_ID }, requestState, /another call/],
+    ['delete_check', args, `${Buffer.from(JSON.stringify(forged)).toString('base64url')}.${mac}`, /does not come from this server/],
+    ['delete_check', args, 'not-a-state', /does not come from this server/],
+    ['delete_check', args, otherState, /does not come from this server/],
+  ]) {
+    const r = await modernTool(server, name, callArgs, { inputResponses: approve, requestState: state }, {}, 2);
+    assert.equal(r.result.isError, true, said.source);
+    assert.match(text(r), said);
+  }
+  assert.deepEqual(asked, []);
+});
+
+test('an approval older than the form may wait sends nothing', async () => {
+  let time = Date.parse('2026-12-28T12:00:00Z');
+  const { server, asked } = modernServer({ now: () => new Date(time) });
+  const args = { check_id: CHECK_ID };
+  const { requestState } = (await modernTool(server, 'delete_check', args)).result;
+  time += 10 * 60 * 1000 + 1;
+  const r = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState }, {}, 2);
+  assert.match(text(r), /older than 10 minutes/);
+  assert.deepEqual(asked, []);
+});
+
+test('called again without the answer, the form is asked for again and nothing is sent', async () => {
+  const { server, asked } = modernServer();
+  const args = { check_id: CHECK_ID };
+  const { requestState } = (await modernTool(server, 'delete_check', args)).result;
+  const r = await modernTool(server, 'delete_check', args, { requestState }, {}, 2);
+  assert.equal(r.result.resultType, 'input_required');
+  assert.notEqual(r.result.requestState, requestState);
+  const missing = await modernTool(server, 'delete_check', args, { inputResponses: {} }, {}, 3);
+  assert.equal(missing.result.resultType, 'input_required');
+  assert.deepEqual(asked, []);
+});
+
+test('modern: the form comes before the copy a change keeps, and an approved change still keeps it', async () => {
+  const { server, asked } = modernServer();
+  const args = { rule_id: RULE_ID };
+  const { requestState } = (await modernTool(server, 'delete_rule', args)).result;
+  assert.deepEqual(asked, []);
+  const r = await modernTool(server, 'delete_rule', args, { inputResponses: approve, requestState }, {}, 2);
+  assert.equal(r.result.isError, undefined, text(r));
+  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'DELETE']);
+});
+
+test('modern: Claude Code asks with its own prompt, so its write goes without a form', async () => {
+  const { server, asked } = modernServer();
+  const r = await modernTool(server, 'delete_check', { check_id: CHECK_ID }, {}, { name: 'claude-code' });
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.isError, undefined);
+  assert.deepEqual(asked, [DELETE_CHECK]);
+  const listed = (await modernCall(server, 'tools/list', {}, { name: 'claude-code' })).result.tools.find((row) => row.name === 'delete_check');
+  assert.equal(listed._meta['anthropic/requiresUserInteraction'], true);
+});
+
+test('modern: no form without a key', async () => {
+  const { server } = modernServer({ readKey: () => '' });
+  const r = await modernTool(server, 'delete_check', { check_id: CHECK_ID });
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.isError, true);
+  assert.match(text(r), /There is no Truora key/);
+});
+
+test('a legacy form names its mode from 2025-11-25 on, and not before', async () => {
+  for (const [protocolVersion, mode] of [['2025-11-25', 'form'], ['2025-06-18', undefined]]) {
+    const { server, out } = await formClient({}, { protocolVersion });
+    const pending = tool(server, 'delete_check', { check_id: CHECK_ID });
+    await settle();
+    assert.equal(forms(out)[0].params.mode, mode, protocolVersion);
+    await answer(server, forms(out)[0], { action: 'decline' });
+    await pending;
+  }
+});
+
+test('the real command, modern, writes on: it answers the probe, lists its tools and answers a write with its form, sending nothing', () => {
+  const meta = modernMeta();
+  const input = [
+    { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: meta } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta } },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { _meta: meta, name: 'delete_check', arguments: { check_id: CHECK_ID } } },
+  ].map((message) => `${JSON.stringify(message)}\n`).join('');
+  const root = temp('tr-state-');
+  const run = spawnSync(process.execPath, [SERVER], {
+    cwd: temp('tr-cwd-'), input, encoding: 'utf8', env: { ...withoutTruora, XDG_STATE_HOME: root, TRUORA_API_KEY: 'k-not-a-real-key', TRUORA_ALLOW_WRITES: '1' },
+  });
+  const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(lines.map((line) => line.id), [1, 2, 3]);
+  assert.deepEqual(lines[0].result.supportedVersions, [MODERN]);
+  assert.equal(lines[1].result.tools.length, OPERATIONS.length);
+  assert.equal(lines[2].result.resultType, 'input_required');
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+

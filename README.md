@@ -10,7 +10,7 @@ for working with an AI agent without handing it the personal data of the people 
 - **Reads run freely, writes ask every time.** With writes on, a tool that changes something carries Claude
   Code's `anthropic/requiresUserInteraction` mark, so Claude Code asks before every call in any permission
   mode. In Cursor, VS Code and any client that shows MCP forms (elicitation), the server sends a form before
-  every write and sends nothing to Truora unless you tick its box and accept. Other clients get the reads only.
+  every write and sends nothing to Truora unless you answer Yes. Other clients get the reads only.
 - **A copy before each change.** Before a write changes or deletes a flow, a rule, an action or another
   setting that a read can return, the server reads it as it stands and keeps that copy in your log. If the
   copy cannot be read or kept, nothing is sent.
@@ -18,6 +18,8 @@ for working with an AI agent without handing it the personal data of the people 
   and request headers. A person's record shows ids, states, reasons, dates, names and emails; CURP, RFC,
   dates of birth, addresses, photos, links, IP addresses, devices, location and whole phone numbers are hidden.
 - **You keep the whole answer** in a local log; the agent gets the entry's id, never where the log is.
+- **The current MCP and the earlier ones.** It speaks MCP 2026-07-28, the stateless revision, to clients
+  that use it, and the versions that open with `initialize` (2024-11-05 to 2025-11-25) to the rest.
 - **No dependencies.** One Node file speaks MCP over stdio; nothing to build or install.
 
 **Truora has a single environment, production.** Every tool, read or write, acts on your live account.
@@ -57,7 +59,7 @@ Pick one:
   such a command stays in the sandbox of step 3, which keeps shell commands away from Truora's API (see
   [Limits](#limits)).
 - **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
-  `npx -y truora-mcp@1.1.0`, which fetches that exact version the first time and reuses it after that.
+  `npx -y truora-mcp@1.2.0`, which fetches that exact version the first time and reuses it after that.
   The version is pinned on purpose: a new release runs only when you change the number. Versions published
   by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
@@ -86,7 +88,7 @@ Pick one:
   ```
 
   Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
-  `npx -y truora-mcp@1.1.0`.
+  `npx -y truora-mcp@1.2.0`.
 
 ## Setup
 
@@ -109,13 +111,13 @@ One server, named `truora` (the permission rules below use that name):
 
 ```sh
 # Reads only, with the key in the Keychain (macOS)
-claude mcp add --scope user truora -- npx -y truora-mcp@1.1.0
+claude mcp add --scope user truora -- npx -y truora-mcp@1.2.0
 
 # Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
-claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.1.0
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.2.0
 
 # Writes on: each write still asks before it runs
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.1.0
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.2.0
 ```
 
 To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
@@ -269,10 +271,19 @@ depends on the client:
   after a minute.
 - **Any other client** is offered the reads only, and a write it calls anyway is refused.
 
+**MCP 2026-07-28.** A client that speaks the stateless revision of MCP sends its protocol version,
+capabilities and name with every request instead of opening with `initialize`, and can ask
+`server/discover` what the server speaks; the server serves both kinds of client from the same process. In
+that revision a server no longer sends the client requests, so the form arrives as the answer to the write
+itself (`input_required`), and the client calls the tool again with your answer. That answer counts only
+for the call it was given for (the same tool and arguments), only once, only from the same server process
+and only for 10 minutes; anything else sends nothing. With writes on, a client that cannot show forms is
+told that a write needs `elicitation` (error `-32021`).
+
 To add it to Cursor or VS Code in one click (each button adds the server, started from npm at this version):
 
-[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4xLjAiXX0%3D)
-[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.1.0%22%5D%7D)
+[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4yLjAiXX0%3D)
+[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.2.0%22%5D%7D)
 
 - **The key.** The buttons put none in the client's settings. On macOS the server reads it from the
   Keychain ([step 1](#1-give-it-your-key)); elsewhere, add `TRUORA_API_KEY` to the server's `env` after
@@ -307,7 +318,7 @@ to a temporary folder.
    `mcp.json` (the `npx` command, which Cursor's and VS Code's plugins start), in the README's `npx`
    commands and in its install buttons (the failing test prints the links for the new version). The tests
    fail until all of them agree.
-2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.1.0`.
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.2.0`.
 3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
    tests and stages the version on npm through npm's trusted publishing (no token).
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
