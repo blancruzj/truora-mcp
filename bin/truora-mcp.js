@@ -78,13 +78,12 @@ const offersForms = (offered) => offered !== null && typeof offered === 'object'
   && (Object.hasOwn(offered, 'form') || !Object.hasOwn(offered, 'url'));
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-// A JSON value written with its keys in order, so that the same arguments give the same digest.
+// A JSON value written with its keys in order, so that the same arguments read the same.
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (isObject(value)) return `{${Object.keys(value).sort().map((name) => `${JSON.stringify(name)}:${canonical(value[name])}`).join(',')}}`;
   return JSON.stringify(value) ?? 'null';
 }
-const digestOf = (value) => crypto.createHash('sha256').update(canonical(value)).digest('base64url');
 
 // An error answered as a JSON-RPC error rather than as a tool result.
 class ProtocolError extends Error {
@@ -344,17 +343,25 @@ function createServer({
 
   // The same approval for a modern client, which this server never sends a request: the call is
   // answered with the form (input_required) and a state that only this process can have signed,
-  // naming this tool, a digest of these arguments and when it lapses. The client calls again
-  // with the user's answer and that state. An approval is good for one call, the one it names,
-  // for as long as a legacy form waits; a state that is forged, for another call, lapsed or
-  // already used sends nothing.
+  // naming this tool, a nonce and when it lapses; the arguments the form showed stay here, under
+  // that nonce, and never travel in the state. The client calls again with the user's answer
+  // and that state. An approval is good for one call, the one it names, for as long as a legacy
+  // form waits; a state that is forged, for another call, lapsed or already used sends nothing.
   const stateKey = crypto.randomBytes(32);
+  const asking = new Map();
   const spent = new Map();
   const sign = (payload) => crypto.createHmac('sha256', stateKey).update(payload).digest('base64url');
+  const forget = (time) => {
+    for (const [nonce, lapses] of spent) if (lapses < time) spent.delete(nonce);
+    for (const [nonce, held] of asking) if (held.lapses < time) asking.delete(nonce);
+  };
   function stateFor(op, args) {
-    const payload = Buffer.from(JSON.stringify({
-      tool: op.name, server: serverInfo.name, args: digestOf(args), lapses: now().getTime() + approvalMs, nonce: crypto.randomBytes(16).toString('base64url'),
-    })).toString('base64url');
+    const time = now().getTime();
+    forget(time);
+    const nonce = crypto.randomBytes(16).toString('base64url');
+    const lapses = time + approvalMs;
+    asking.set(nonce, { args: canonical(args), lapses });
+    const payload = Buffer.from(JSON.stringify({ tool: op.name, server: serverInfo.name, lapses, nonce })).toString('base64url');
     return `${payload}.${sign(payload)}`;
   }
   function readState(text) {
@@ -381,14 +388,17 @@ function createServer({
     const refused = refusal(op);
     const state = readState(params.requestState);
     if (!state) return refused('its approval does not come from this server (call the tool again for a new form)');
-    if (state.tool !== op.name || state.server !== serverInfo.name || state.args !== digestOf(args)) return refused('its approval was given for another call');
+    if (state.tool !== op.name || state.server !== serverInfo.name) return refused('its approval was given for another call');
     const time = now().getTime();
     if (!(time <= state.lapses)) return refused(`its approval is older than ${Math.round(approvalMs / 60000)} minutes (call the tool again for a new form)`);
     if (spent.has(state.nonce)) return refused('its approval was already used once');
+    const held = asking.get(state.nonce);
+    if (!held || held.args !== canonical(args)) return refused('its approval was given for another call');
     const result = isObject(params.inputResponses) ? params.inputResponses.confirm : undefined;
     // An answer that is missing is asked for again, with a new form.
     if (!isObject(result)) return ask();
-    for (const [nonce, lapses] of spent) if (lapses < time) spent.delete(nonce);
+    forget(time);
+    asking.delete(state.nonce);
     spent.set(state.nonce, state.lapses);
     return verdict(op, result);
   }
