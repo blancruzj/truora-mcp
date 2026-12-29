@@ -2387,14 +2387,17 @@ test('its form names what each call acts on and says what the write does, whole 
     'chat_id: "CHT1"; "CHT2"',
     'In all: message "Your documents are ready"',
   ].join('\n'));
-  // One of several flows that people are using is told, as in its own form.
+});
+
+test('a write whose body stands for the whole record is not repeated, at any level: only its own form says what would be lost', async () => {
   const flows = [FLOW_ID, FLOW_ID.replace('IPF0', 'IPF1')].map((flow_id) => ({ flow_id, body: { name: 'New' } }));
-  const published = async (url) => reply(200, { flow_id: url.split('/').at(-1), name: url.includes('IPF1') ? 'Onboarding' : 'Draft', type: url.includes('IPF1') ? 'permanent' : 'draft' })();
-  assert.equal(await formOfRepeat(again('update_flow', flows), { fetch: published }), [
-    'Send 2 × update_flow to Truora, on your live account? Publishes at once.',
-    'Flow, its type: "Draft", draft; "Onboarding", permanent',
-    'In all: name "New"',
-  ].join('\n'));
+  for (const level of ['all', 'destructive', 'none']) {
+    const { server, asked, out } = modernServer({ level });
+    const r = await modernTool(server, 'repeat_write', again('update_flow', flows));
+    assert.equal(r.result.isError, true, level);
+    assert.match(text(r), /update_flow cannot be repeated: what its body leaves out is lost, and only its own form says what that is\. Call it on its own\. Nothing was sent\./);
+    assert.deepEqual([asked, out], [[], []]);
+  }
 });
 
 test('two with the same name are told apart by their ids, and one without a name shows its whole id', async () => {

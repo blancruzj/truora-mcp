@@ -275,8 +275,8 @@ available. A list whose items are long shows each item's own fields and names th
 
 **Several calls of the same write** need one approval instead of one each: `repeat_write` takes the name of a write
 and 2 to 20 calls of it. Every call is checked before you are asked, and one that is wrong stops them all. The
-form shows, in its four lines, how many there are, that they go to your live account, whether they delete, cost,
-message someone or publish, what each one changes, and once what they have in common:
+form shows, in its four lines, how many there are, that they go to your live account, whether they delete, cost or
+message someone, what each one changes, and once what they have in common:
 
 ```
 Send 4 × delete_check to Truora, on your live account? DESTRUCTIVE.
@@ -288,7 +288,8 @@ Nothing in it is folded away or counted as "more": when the calls do not fit, no
 told how many do (five, for records that have no name and show their whole id). Your approval is for that very
 list, once. The calls go one by one, in order, each with the copy it keeps and its own line in the log, and stop
 at the first that fails; the agent is told which were done, which failed (or may have arrived without an answer)
-and which were not sent. It is off with the writes, and asks when the write it repeats asks.
+and which were not sent. It is off with the writes, and asks when the write it repeats asks. It does not take
+`update_flow`, whose body stands for the whole flow: what it leaves out is lost, and only its own form says it.
 
 **What takes a while.** A client that follows MCP tasks (Claude Code 2.1.304 or newer) gets a task for a
 background check, a batch, a batch's report, the PDF of a check, and the PDF or the recordings of a process that

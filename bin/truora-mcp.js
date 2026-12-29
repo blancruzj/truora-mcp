@@ -868,6 +868,7 @@ function createServer({
     if (!op) return wrongly(`there is no tool '${cut(plain(args.tool), 60)}' here`);
     if (reads(op)) return wrongly(`${op.name} only reads, and a read needs no approval: call it once for each`);
     if (op.local) return wrongly(`${op.name} cannot be repeated: call it on its own`);
+    if (op.whole) return wrongly(`${op.name} cannot be repeated: what its body leaves out is lost, and only its own form says what that is. Call it on its own`);
     if (asks(op) && !confirmsInForm(who)) return cannotAsk(`${tool.name} of ${op.name}`, who);
     const wrong = [];
     const first = new Map();
@@ -893,7 +894,6 @@ function createServer({
         if (missing.length > 0) return { wrong: wrongly(missing.join('; ')) };
         const means = [
           op.destructive ? 'DESTRUCTIVE.' : '', op.billed ? 'Billed.' : '', op.notifies ? 'Messages people.' : '',
-          op.publishes && found.some((it) => it && it.facts && it.facts.type === op.publishes) ? 'Publishes at once.' : '',
         ].filter(Boolean);
         const head = (many) => [`Send ${many} × ${op.name} to Truora, on your live account?`, ...means];
         const form = (standing) => formOfMany(head, calls.map((one, i) => callIn(one, targets[i], found[i], standing)));
