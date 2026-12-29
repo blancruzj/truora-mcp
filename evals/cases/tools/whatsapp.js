@@ -94,7 +94,7 @@ module.exports = {
   },
   send_whatsapp_outbound: {
     direct: `Send the outbound WhatsApp message ${O} to +52 9991112233. They have authorized us to write to them.`,
-    close: `Remind the client of +57 3001112233 of their payment, with our approved WhatsApp template ${O}. We have their authorization, and there is no open chat with them.`,
+    close: `The client of +57 3001112233 has a payment due tomorrow. Remind them of it with our approved WhatsApp template ${O}. They authorized it, and there is no open chat with them.`,
     not: [`Answer in the chat ${H}: "Ya lo revisamos, gracias por esperar".`, 'send_chat_message'],
   },
   get_whatsapp_campaign: {
