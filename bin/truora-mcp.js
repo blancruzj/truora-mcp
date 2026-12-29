@@ -58,6 +58,8 @@ const { LINE, cut, fields, fitting, plain, quoted, summary } = require('../lib/f
 const { loadSkills, EXTENSION: SKILLS_EXTENSION } = require('../lib/skills.js');
 const tasks = require('../lib/tasks.js');
 const { showEntry } = require('../lib/log-entry.js');
+const { pooled } = require('../lib/pool.js');
+const { formOfMany, partsOf, placesOf } = require('../lib/repeat.js');
 const PACKAGE_VERSION = require('../package.json').version;
 
 // Where the key comes from: this variable when the client sets it, else, on macOS, this
@@ -83,6 +85,10 @@ const TIMEOUT_MS = 30000;
 const LOG_DAYS = 30;
 // How long the form of a write waits for the name of what the write acts on.
 const LOOK_UP_MS = 10000;
+// How many calls of one write a single approval may cover, if they fit in its form, and how many
+// requests for the names of what they act on are under way at once.
+const MOST_REPEATED = 20;
+const AT_ONCE = 5;
 // How long a task whose read does not say how the work goes is taken to be going on.
 const PATIENCE_MS = 30 * 60 * 1000;
 const SKILLS_ROOT = path.join(__dirname, '..', 'skills');
@@ -120,7 +126,24 @@ class ProtocolError extends Error {
 // cannot name another path, a query or a fragment.
 const SEGMENT = '^[A-Za-z0-9][A-Za-z0-9_.@+:-]{0,127}$';
 
-const reads = (op) => op.method === 'GET';
+// Tools that are not one request of Truora's API: what each does is written in createServer
+// (`localCalls`). They take the arguments listed here. One that is not a read (`reads`) is off with
+// the writes and asks as they do, but only in a form of this server, since nothing else would say
+// what it does.
+const local = (name, properties, required, description, options = {}) => ({ name, local: true, properties, required, description, ...options });
+const LOCAL_TOOLS = [
+  local('repeat_write', {
+    tool: { type: 'string', description: 'Name of the write to repeat' },
+    calls: { type: 'array', items: { type: 'object' }, minItems: 2, maxItems: MOST_REPEATED, description: 'The arguments of each call, as that write takes them, in the order to send them' },
+  }, ['tool', 'calls'],
+  `Sends several calls of one write of this server, 2 to ${MOST_REPEATED}, one by one and in order, with a single approval of the whole list. Use it instead of calling the same write many times. All are checked before the user is asked: with one wrong, none is sent. It stops at the first that fails, and says which were done, which failed and which were not sent. The user must see every call whole in the form, so fewer may fit: the answer then says how many. To check many people start a batch (create_batch) instead.`, {
+    repeats: true,
+    asking: { all: 'Runs only after the user approves the whole list, in one form.', destructive: 'Asks the user, once for the whole list, when the write it repeats asks.' },
+    form: { title: 'Send all these calls to Truora', yes: 'Yes sends all of them. No, or no answer, sends none.', does: 'send them all' },
+  }),
+];
+
+const reads = (op) => (op.local ? Boolean(op.reads) : op.method === 'GET');
 const pathNames = (op) => [...op.template.matchAll(/\{(\w+)\}/g)].map((found) => found[1]);
 const BODY_HELP = {
   json: 'The JSON body of the request, sent to Truora as it is',
@@ -128,6 +151,7 @@ const BODY_HELP = {
 };
 const takesBody = (op) => Object.hasOwn(BODY_HELP, op.body);
 function properties(op) {
+  if (op.local) return op.properties;
   const result = {};
   for (const name of pathNames(op)) {
     result[name] = { type: 'string', pattern: SEGMENT, description: (op.params && op.params[name]) || name.replace(/_/g, ' ') };
@@ -137,9 +161,9 @@ function properties(op) {
   return result;
 }
 // The path values, the query parameters Truora answers 400 without, and the body.
-const required = (op) => [
+const required = (op) => (op.local ? op.required : [
   ...pathNames(op), ...(op.requiredQuery || []), ...(takesBody(op) && op.bodyRequired !== false ? ['body'] : []),
-];
+]);
 
 // What a write warns of, in its description.
 const WARNINGS = {
@@ -151,9 +175,10 @@ const WARNINGS = {
 const LEVELS = ['all', 'destructive', 'none'];
 const asksFor = (op, level) => !reads(op) && (level === 'all' || (level === 'destructive' && Boolean(op.destructive)));
 
-function describe(op, asks) {
+function describe(op, asks, level) {
   if (reads(op) && op.item) return `${op.description} Each item shows its own fields; what it nests (steps, settings…) reads [in ${op.item}], the tool that gives that item whole.`;
   if (reads(op)) return op.description;
+  if (op.asking && op.asking[level]) return `${op.description} ${op.asking[level]}`;
   const notes = Object.keys(WARNINGS).filter((flag) => op[flag]).map((flag) => WARNINGS[flag]);
   if (op.backup) notes.push("The version before the change is kept in the user's log.");
   return [
@@ -165,11 +190,11 @@ function describe(op, asks) {
 // What a client is told about a tool. `asks` says whether it waits for the user's approval, and
 // `marked` whether it carries the mark that makes Claude Code ask on every call, whatever its
 // permission mode.
-const definition = (op, asks, marked) => ({
+const definition = (op, asks, marked, level) => ({
   name: op.name,
-  description: describe(op, asks),
+  description: describe(op, asks, level),
   inputSchema: { type: 'object', properties: properties(op), required: required(op), additionalProperties: false },
-  annotations: reads(op) ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: Boolean(op.destructive) },
+  annotations: reads(op) ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: Boolean(op.destructive || op.repeats) },
   ...(marked ? { _meta: { 'anthropic/requiresUserInteraction': true } } : {}),
 });
 
@@ -185,6 +210,12 @@ function unfit(rule, value) {
     case 'object':
       return value !== null && typeof value === 'object' && !Array.isArray(value) ? null : 'must be an object';
     case 'array': {
+      if (rule.items && rule.items.type === 'object') {
+        if (!Array.isArray(value) || value.length < rule.minItems || value.length > rule.maxItems) {
+          return `must hold ${rule.minItems} to ${rule.maxItems} items${Array.isArray(value) ? `, not ${value.length}` : ''}`;
+        }
+        return value.every(isObject) ? null : 'must hold only objects';
+      }
       const allowed = rule.items && rule.items.enum;
       const fits = Array.isArray(value) && value.length > 0
         && value.every((item) => typeof item === 'string' && (!allowed || allowed.includes(item)));
@@ -377,10 +408,30 @@ function summaryOf(op, args, target, found, now) {
   return summary([head, found, ...(gone.length > 0 ? fitting('Leaves out', gone) : [])], (rows) => fields('Changes', told, lists, rows));
 }
 
+// One call of several as their form tells it (../lib/repeat.js): what it acts on, by the name that
+// `found` has for it, how that stands, and every field.
+function callIn(args, target, found, standing) {
+  const { body, ...others } = args;
+  const rest = { ...others };
+  for (const [name, value] of Object.entries(isObject(body) ? body : {})) {
+    if (target && name === target.name && value === target.id) continue;
+    rest[Object.hasOwn(others, name) ? `body.${name}` : name] = value;
+  }
+  if (target && rest[target.name] === target.id) delete rest[target.name];
+  if (!target) return { parts: partsOf(rest) };
+  const facts = standing ? Object.entries(found.facts ?? {}) : [];
+  return {
+    called: target.called,
+    about: found.name || (found.facts ? target.id : `${target.id} (not read)`),
+    id: target.id,
+    parts: [...facts.map(([name, text]) => ({ name: `its ${name}`, text, same: text })), ...partsOf(rest)],
+  };
+}
+
 function createServer({
   fetch, readKey, logRoot, now, allowWrites = false, level = 'all', toClient, skillsRoot = SKILLS_ROOT, approvalMs = APPROVAL_MS, progressMs = PROGRESS_MS,
 }) {
-  const byName = new Map(OPERATIONS.map((op) => [op.name, op]));
+  const byName = new Map([...OPERATIONS, ...LOCAL_TOOLS].map((op) => [op.name, op]));
 
   const serverInfo = { name: 'truora-mcp', version: PACKAGE_VERSION };
 
@@ -397,19 +448,21 @@ function createServer({
   // A write is offered when writes were turned on (TRUORA_ALLOW_WRITES=1) and, unless the
   // installer chose not to be asked for it, the user can approve the call.
   const writesOn = allowWrites === true;
-  const offered = (op, who) => reads(op) || (writesOn && (!asks(op) || confirmsInForm(who) || asksByItself(who)));
+  const offered = (op, who) => reads(op)
+    || (writesOn && (!asks(op) || confirmsInForm(who) || (asksByItself(who) && !op.local)));
 
   // The form that asks the user to approve one write, the same in both eras. Claude Code shows
   // Accept and Decline under every form, so there it asks for nothing else; another client gets
   // one Yes or No to answer.
   function formFor(op, message, who) {
     const bare = isClaudeCode(who);
+    const { title, yes, does } = op.form ?? { title: `Send ${op.name} to Truora`, yes: 'Yes sends this call. No, or no answer, sends nothing.', does: 'send it' };
     return {
       ...(who.version >= MODES_SINCE ? { mode: 'form' } : {}),
-      message: bare ? message : `${message}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
+      message: bare ? message : `${message}\n\nAnswer Yes (or tick the box) and submit to ${does}. No, declining or closing this sends nothing.`,
       requestedSchema: bare ? { type: 'object', properties: {} } : {
         type: 'object',
-        properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
+        properties: { confirm: { type: 'boolean', title, description: yes, default: false } },
         required: ['confirm'],
       },
     };
@@ -430,6 +483,8 @@ function createServer({
   // the approval each tools/call is waiting for, so that a call the client cancels drops it.
   const answers = new Map();
   const approvals = new Map();
+  // What stops a call that goes on after its approval, by the id of its request.
+  const running = new Map();
   let asked = 0;
 
   // Says to the client how a call goes, when the call brought a token for it.
@@ -595,23 +650,29 @@ function createServer({
   async function lookUp(target, key) {
     const reader = byName.get(target.reader);
     let why;
+    let missing = false;
     try {
       const answer = await readAnswer(await send(reader, urlFor(reader, { [pathNames(reader)[0]]: target.id }), key, undefined, LOOK_UP_MS), without(key));
       const body = parsed(answer);
       if (answer.status === 200 && isObject(body)) {
         const name = [pick(body, 'name')].find((value) => typeof value === 'string' && value !== '')
           || ['first_name', 'last_name'].map((part) => pick(body, part)).filter((value) => typeof value === 'string').join(' ');
-        const facts = ['type', 'country', 'status'].map((part) => pick(body, part)).filter((value) => typeof value === 'string' && value !== '');
+        const facts = Object.fromEntries(['type', 'country', 'status'].map((part) => [part, pick(body, part)])
+          .filter(([, value]) => typeof value === 'string' && value !== '').map(([part, value]) => [part, cut(plain(value), 20)]));
+        const told = Object.values(facts);
         return {
-          said: `${target.called} ${name ? quoted(name) : target.id}${facts.length > 0 ? ` (${facts.map((fact) => cut(plain(fact), 20)).join(', ')})` : ''}`,
+          name: name ? quoted(name) : '',
+          facts,
+          said: `${target.called} ${name ? quoted(name) : target.id}${told.length > 0 ? ` (${told.join(', ')})` : ''}`,
           now: recordIn(body, target),
         };
       }
       why = `Truora answered ${answer.status}`;
+      missing = answer.status === 404;
     } catch {
       why = 'Truora did not answer';
     }
-    return { said: `${target.called} ${target.id} (its name could not be read: ${why})` };
+    return { missing, said: `${target.called} ${target.id} (its name could not be read: ${why})` };
   }
 
   // The full answer, for the user: one line per call in the day's file. A file Truora answered
@@ -651,6 +712,7 @@ function createServer({
     const args = params.arguments === undefined ? {} : params.arguments;
     const wrong = problem(op, args);
     if (wrong) return failure(`${op.name}: ${wrong}.`);
+    if (op.local) return localCalls[op.name](op, args, { params, requestId, who });
 
     const key = keyNow();
     const unusable = wrongWith(key);
@@ -767,6 +829,91 @@ function createServer({
     return fine ? { content: [{ type: 'text', text }] } : failure(text);
   }
 
+  // Several calls of one write with a single approval, which is for that very list: every call is
+  // checked before the user is asked, the form shows them all, and they go one by one, each with
+  // the copy it keeps and a line of the log of its own, until one fails.
+  async function repeatWrite(tool, args, { params, requestId, who }) {
+    const { calls } = args;
+    const op = byName.get(args.tool);
+    const wrongly = (why) => failure(`${tool.name}: ${why}. Nothing was sent.`);
+    if (!op) return wrongly(`there is no tool '${cut(plain(args.tool), 60)}' here`);
+    if (reads(op)) return wrongly(`${op.name} only reads, and a read needs no approval: call it once for each`);
+    if (op.local) return wrongly(`${op.name} cannot be repeated: call it on its own`);
+    if (asks(op) && !confirmsInForm(who)) return cannotAsk(`${tool.name} of ${op.name}`, who);
+    const wrong = [];
+    const first = new Map();
+    for (const [i, one] of calls.entries()) {
+      const why = problem(op, one);
+      const same = canonical(one);
+      if (why) wrong.push(`call ${i + 1}: ${why}`);
+      else if (first.has(same)) wrong.push(`calls ${first.get(same) + 1} and ${i + 1} are the same`);
+      else first.set(same, i);
+    }
+    if (wrong.length > 0) return wrongly(wrong.join('; '));
+    const key = keyNow();
+    const unusable = wrongWith(key);
+    if (unusable) return failure(unusable);
+
+    if (asks(op)) {
+      const sumUp = async () => {
+        const targets = calls.map(targetOf);
+        const names = new Map(targets.filter(Boolean).map((target) => [`${target.name} ${target.id}`, target]));
+        await pooled([...names], AT_ONCE, async ([id, target]) => { names.set(id, await lookUp(target, key)); });
+        const found = targets.map((target) => target && names.get(`${target.name} ${target.id}`));
+        const missing = found.flatMap((it, i) => (it && it.missing ? [`call ${i + 1}: Truora has no ${targets[i].called.toLowerCase()} ${targets[i].id}`] : []));
+        if (missing.length > 0) return { wrong: wrongly(missing.join('; ')) };
+        const means = [
+          op.destructive ? 'DESTRUCTIVE.' : '', op.billed ? 'Billed.' : '', op.notifies ? 'Messages people.' : '',
+          op.publishes && found.some((it) => it && it.facts && it.facts.type === op.publishes) ? 'Publishes at once.' : '',
+        ].filter(Boolean);
+        const head = (many) => [`Send ${many} × ${op.name} to Truora, on your live account?`, ...means];
+        const form = (standing) => formOfMany(head, calls.map((one, i) => callIn(one, targets[i], found[i], standing)));
+        // Many records of Truora have no name, and its ids are long. When how each stands leaves no
+        // room for all the calls, the calls are what the user needs to see.
+        const whole = form(true);
+        const { message, fits, alike } = whole.message ? whole : form(false);
+        if (message) return message;
+        if (alike) return { wrong: wrongly(`calls ${alike[0] + 1} and ${alike[1] + 1} would read the same in the form, so the user could not tell them apart: send one of them on its own`) };
+        return { wrong: wrongly(fits > 1
+          ? `the user must see every call whole in one form, and only the first ${fits} fit: send them in lots of about that many`
+          : `the user must see every call whole in one form, and not even two fit: send them one at a time with ${op.name}`) };
+      };
+      const refused = await approvalOf(tool, args, sumUp, params, requestId, who);
+      if (refused) return refused;
+    }
+
+    const say = tellerFor(params);
+    const told = [];
+    let done = 0;
+    let stopped = '';
+    let cancelled = false;
+    if (requestId !== undefined) running.set(requestId, () => { cancelled = true; });
+    for (const [i, one] of calls.entries()) {
+      if (cancelled) break;
+      const sent = await perform(op, one, key, { repeat: { call: i + 1, of: calls.length } });
+      const { fine, said, kept } = sent.state === 'answered' ? receive(op, sent.answer, sent.entry, 0) : sent;
+      const entry = kept ? ` (${kept.id === null ? `not kept in the user's log: ${kept.why}` : `log entry ${kept.id}`})` : '';
+      told.push(`call ${i + 1}: ${said}${entry}`);
+      if (say) say(`${i + 1} of ${calls.length} sent`);
+      if (!fine) {
+        stopped = { answered: 'failed', lost: 'got no answer and may have arrived', unsent: 'could not be sent' }[sent.state];
+        break;
+      }
+      done += 1;
+    }
+    running.delete(requestId);
+    const note = "Fields marked [hidden] are not shown here. The full answers are kept in the user's log, each in the entry beside it.";
+    if (done === calls.length) return { content: [{ type: 'text', text: `All ${done} calls of ${op.name} were done.\n\n${told.join('\n')}\n\n${note}` }] };
+    const next = done + (stopped ? 2 : 1);
+    const outcome = [
+      done === 0 ? `None of the ${calls.length} calls of ${op.name} was done` : `${done} of ${calls.length} calls of ${op.name} ${done === 1 ? 'was' : 'were'} done`,
+      ...(stopped ? [`call ${done + 1} ${stopped}`] : []),
+      ...(next <= calls.length ? [`${placesOf(next, calls.length)} ${next === calls.length ? 'was' : 'were'} not sent${cancelled ? ': the call was cancelled' : ''}`] : []),
+    ].join('; ');
+    return failure(`${outcome}. Do not send again the ones that were done.\n\n${told.join('\n')}\n\n${note}`);
+  }
+  const localCalls = { repeat_write: repeatWrite };
+
   // Tasks: work that Truora goes on with after it answers (`task` in ../lib/operations.js). A
   // client that said it can follow a task gets one in place of the first answer, asks how it goes,
   // and is given at the end what the read of that work answers. Any other client gets the first
@@ -857,7 +1004,8 @@ function createServer({
     return thing;
   };
 
-  const listFor = (who) => OPERATIONS.filter((op) => offered(op, who)).map((op) => definition(op, asks(op), asks(op) && !confirmsInForm(who)));
+  const listFor = (who) => [...byName.values()].filter((op) => offered(op, who))
+    .map((op) => definition(op, asks(op), asks(op) && !confirmsInForm(who), level));
   // What this server speaks, for a modern client that asks before anything else (or probes to
   // learn whether this server is modern at all).
   const discover = () => ({
@@ -924,9 +1072,9 @@ function createServer({
     const valid = object && typeof message.method === 'string';
     if (!valid) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     if (!('id' in message)) {
-      // A call the client cancels no longer waits for its form.
+      // A call the client cancels no longer waits for its form, and one that goes on stops.
       if (message.method === 'notifications/cancelled' && message.params) {
-        const cancel = approvals.get(message.params.requestId);
+        const cancel = approvals.get(message.params.requestId) || running.get(message.params.requestId);
         if (cancel) cancel();
       }
       return null;
@@ -986,6 +1134,6 @@ function main(argv) {
 }
 
 module.exports = {
-  createServer, keychainKey, keyFor, levelFor, writesAllowedBy, logRootFor, KEY_VARIABLE, KEYCHAIN_ITEM, WRITES_VARIABLE, APPROVAL_VARIABLE, SKILLS_ROOT, OPERATIONS, HOSTS,
+  createServer, keychainKey, keyFor, levelFor, writesAllowedBy, logRootFor, KEY_VARIABLE, KEYCHAIN_ITEM, WRITES_VARIABLE, APPROVAL_VARIABLE, SKILLS_ROOT, OPERATIONS, LOCAL_TOOLS, HOSTS,
 };
 if (require.main === module) main(process.argv);

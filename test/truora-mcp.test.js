@@ -54,6 +54,12 @@ const logLines = (root) => fs.readdirSync(root).filter((name) => name.endsWith('
 // switch set where the tests run never reaches it.
 const withoutTruora = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TRUORA_')));
 const READS = OPERATIONS.filter((op) => op.method === 'GET');
+// The tools that are not one request of Truora's API, each by its name: every other tool must be a
+// row of the table of operations, and is held to what the tests ask of one.
+const LOCAL = { repeat_write: { reads: false } };
+const LOCAL_WRITES = Object.keys(LOCAL).filter((name) => !LOCAL[name].reads);
+// How many tools a client that can approve every call is offered.
+const EVERY = OPERATIONS.length + Object.keys(LOCAL).length;
 
 // Made-up ids, in the shape of Truora's: a prefix and lowercase hex.
 const PROCESS_ID = 'IDP0123456789abcdef0123456789abcd';
@@ -342,6 +348,12 @@ test('a flow read with get_flow goes back whole with update_flow: nothing in it 
 });
 
 // ── Writes: off unless TRUORA_ALLOW_WRITES=1, and then offered to Claude Code alone ──────────
+test('the tools that are not a request are the ones listed here, and none of them is a read', () => {
+  const { LOCAL_TOOLS } = require(SERVER);
+  assert.deepEqual(LOCAL_TOOLS.map(({ name, reads }) => [name, { reads: Boolean(reads) }]), Object.entries(LOCAL));
+  assert.ok(LOCAL_TOOLS.every(({ name }) => !OPERATIONS.some((op) => op.name === name)));
+});
+
 test('writes are off by default: tools/list gives the 84 reads alone, to Claude Code too', async () => {
   for (const server of [quiet(), await (async () => {
     const plain = quiet();
@@ -372,7 +384,7 @@ test('TRUORA_ALLOW_WRITES=1, and nothing else, turns writes on', () => {
   }
 });
 
-test('with TRUORA_ALLOW_WRITES=1, Claude Code is offered all 177 tools', async () => {
+test('with TRUORA_ALLOW_WRITES=1, a Claude Code without forms is offered the 177 tools it can ask for by itself', async () => {
   const { tools } = (await call(await claude(), 'tools/list')).result;
   assert.equal(tools.length, 177);
   assert.deepEqual(tools.map((t) => t.name).sort(), OPERATIONS.map((op) => op.name).sort());
@@ -1140,7 +1152,7 @@ const AREAS = [
 ];
 test("the README's table of tools by area agrees with the table of operations", () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  const counts = new Map(AREAS.map(([area]) => [area, [0, 0]]));
+  const counts = new Map([...AREAS.map(([area]) => [area, [0, 0]]), ["This server's own", [0, LOCAL_WRITES.length]]]);
   for (const op of OPERATIONS) {
     const found = AREAS.find(([, holds]) => holds(op));
     assert.ok(found, `${op.name} is in no area`);
@@ -1154,8 +1166,8 @@ test("the README's table of tools by area agrees with the table of operations", 
   }
   const total = readme.split('\n').find((line) => line.startsWith('| **Total** |'));
   assert.ok(total, 'the README has no total row');
-  assert.deepEqual(total.split('|').slice(2, 4).map((cell) => Number(cell.replace(/\*/g, '').trim())), [84, 93]);
-  assert.match(readme, /\*\*177 tools\*\*/);
+  assert.deepEqual(total.split('|').slice(2, 4).map((cell) => Number(cell.replace(/\*/g, '').trim())), [84, 94]);
+  assert.match(readme, /\*\*178 tools\*\*/);
 });
 
 // What is published names no person and no folder of one computer.
@@ -1213,7 +1225,7 @@ const CHECK_ID = 'CHK0123456789abcdef0123456789abcd';
 
 test('with writes on, a client that can show a form is offered every write', async () => {
   const { server } = await formClient();
-  assert.equal((await call(server, 'tools/list')).result.tools.length, OPERATIONS.length);
+  assert.equal((await call(server, 'tools/list')).result.tools.length, EVERY);
 });
 
 test('with writes off, a client that can show a form is offered the reads only, and a write is refused without a form', async () => {
@@ -1446,7 +1458,7 @@ test('a modern request without its capabilities is invalid', async () => {
 test('a modern list needs no initialize, says it is complete, how long to keep it, and who answered', async () => {
   const r = await modernCall(quiet({ allowWrites: true }), 'tools/list');
   assert.equal(r.result.resultType, 'complete');
-  assert.equal(r.result.tools.length, OPERATIONS.length);
+  assert.equal(r.result.tools.length, EVERY);
   assert.ok(Number.isInteger(r.result.ttlMs) && r.result.ttlMs > 0);
   assert.equal(r.result.cacheScope, 'private');
   assert.equal(r.result._meta[SERVER_INFO].name, 'truora-mcp');
@@ -1454,11 +1466,11 @@ test('a modern list needs no initialize, says it is complete, how long to keep i
 
 test('a modern list offers what the client can approve, with writes on, in the order the legacy list has', async () => {
   const names = async (meta, over = { allowWrites: true }) => (await modernCall(quiet(over), 'tools/list', {}, meta)).result.tools.map((row) => row.name);
-  const legacy = (await call(await claude(), 'tools/list')).result.tools.map((row) => row.name);
+  const legacy = (await call((await formClient()).server, 'tools/list')).result.tools.map((row) => row.name);
   const reads = READS.map((op) => op.name).sort((a, b) => legacy.indexOf(a) - legacy.indexOf(b));
   assert.deepEqual(await names({}), legacy);
   assert.deepEqual(await names({ capabilities: { elicitation: {} } }), legacy);
-  assert.deepEqual(await names({ capabilities: {}, name: 'claude-code' }), legacy);
+  assert.deepEqual(await names({ capabilities: {}, name: 'claude-code' }), legacy.filter((name) => !LOCAL_WRITES.includes(name)));
   assert.deepEqual(await names({ capabilities: {} }), reads);
   assert.deepEqual(await names({ capabilities: { elicitation: { url: {} } } }), reads);
   assert.deepEqual(await names({ capabilities: { elicitation: {} }, name: null }), legacy);
@@ -1618,7 +1630,7 @@ const CLAUDE = { name: 'claude-code' };
 test('Claude Code gets the form too, with only Accept or Decline to answer, and no mark that would make it ask twice', async () => {
   const { server, asked } = modernServer();
   const listed = (await modernCall(server, 'tools/list', {}, CLAUDE)).result.tools;
-  assert.equal(listed.length, OPERATIONS.length);
+  assert.equal(listed.length, EVERY);
   assert.ok(listed.every((row) => row._meta === undefined));
   const args = { check_id: CHECK_ID };
   const first = await modernTool(server, 'delete_check', args, {}, CLAUDE);
@@ -1714,7 +1726,7 @@ test('the real command, modern, writes on: it answers the probe, lists its tools
   const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(lines.map((line) => line.id), [1, 2, 3]);
   assert.deepEqual(lines[0].result.supportedVersions, [MODERN]);
-  assert.equal(lines[1].result.tools.length, OPERATIONS.length);
+  assert.equal(lines[1].result.tools.length, EVERY);
   assert.equal(lines[2].result.resultType, 'input_required');
   assert.deepEqual(fs.readdirSync(root), []);
 });
@@ -1871,7 +1883,8 @@ for (const [level, asking] of [['all', WRITE_NAMES], ['destructive', DESTRUCTIVE
     // Claude Code without forms carries the mark exactly where the user must approve.
     const old = (await modernCall(modernServer({ level }).server, 'tools/list', {}, { ...CLAUDE, capabilities: {} })).result.tools;
     assert.deepEqual(old.filter((row) => row._meta).map((row) => row.name).sort(), asking);
-    for (const row of old) {
+    // What the local writes say of it has its own test, further down.
+    for (const row of old.filter(({ name }) => !LOCAL_WRITES.includes(name))) {
       assert.equal(/Runs only after the user approves the call\.$/.test(row.description), asking.includes(row.name), row.name);
       assert.equal(/Runs at once: this server was set up not to ask for it\.$/.test(row.description), WRITE_NAMES.includes(row.name) && !asking.includes(row.name), row.name);
     }
@@ -1905,7 +1918,7 @@ test('TRUORA_APPROVAL sets the level; empty, unexpanded or unknown, every write 
 test('the real command reads the level when it starts, and says on stderr when it does not know it', () => {
   const list = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: modernMeta({ capabilities: {}, name: 'other' }) } })}\n`;
   for (const [value, writes, count, said] of [
-    ['none', '1', OPERATIONS.length, /^$/], ['none', '', READS.length, /^$/],
+    ['none', '1', EVERY, /^$/], ['none', '', READS.length, /^$/],
     ['nothing', '1', READS.length, /TRUORA_APPROVAL is "nothing", not one of all, destructive, none; every write will ask first/],
   ]) {
     const run = spawnSync(process.execPath, [SERVER], { input: list, encoding: 'utf8', env: { ...withoutTruora, TRUORA_APPROVAL: value, TRUORA_ALLOW_WRITES: writes } });
@@ -2213,4 +2226,305 @@ test('skills and tasks are of the modern protocol: a legacy client is told nothi
   const hello = await call(server, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2' } });
   assert.deepEqual(hello.result.capabilities, { tools: {} });
   for (const method of ['skills/list', 'resources/read', 'tasks/get']) assert.equal((await call(server, method, {})).error.code, -32601, method);
+});
+
+// repeat_write: one approval for several calls of the same write.
+const again = (name, calls) => ({ tool: name, calls });
+const checkId = (n) => `CHK${String(n).padStart(32, '0')}`;
+const checks = (n) => Array.from({ length: n }, (_, i) => ({ check_id: checkId(i) }));
+const RULES = ['Alta', 'Baja', 'Cambio'].map((name) => ({ body: { name, type: 'identity_process', status: 'disabled' } }));
+// A Truora with a person for each check, that answers a write with what `write` says for its place.
+const PEOPLE = ['Ana', 'Beto', 'Carla', 'Diego'];
+const repeatFetch = (seen, write = () => reply(200, { ok: true })()) => async (url, init) => {
+  seen.push(`${init.method} ${url}`);
+  if (init.method === 'GET') {
+    const id = url.split('/').at(-1);
+    return reply(200, { check: { check_id: id, first_name: PEOPLE[Number(id.slice(-2)) % 4], last_name: 'Lima', type: 'person', country: 'MX', status: 'completed' } })();
+  }
+  return write(changes(seen).length, init);
+};
+const accept = { action: 'accept', content: { confirm: true } };
+// Approves a call of a modern client and gives its last answer.
+const approved = async (server, name, args, meta = {}) => {
+  const first = await modernTool(server, name, args, {}, meta);
+  if (first.result.resultType !== 'input_required') return first;
+  return modernTool(server, name, args, { inputResponses: approve, requestState: first.result.requestState }, meta, 2);
+};
+const formOfRepeat = async (args, over = {}) => confirmOf(await modernTool(modernServer({ fetch: repeatFetch([]), ...over }).server, 'repeat_write', args)).params.message.split('\n\n')[0];
+
+test('repeat_write asks once for all its calls, sends them in order, and keeps a line for each', async () => {
+  const seen = [];
+  const bodies = [];
+  const logRoot = temp('tr-');
+  const { server, out } = await formClient({ logRoot, fetch: repeatFetch(seen, (n, init) => { bodies.push(init.body); return reply(200, { rule_id: `${RULE_ID}${n}` })(); }) });
+  const pending = tool(server, 'repeat_write', again('create_rule', RULES));
+  await settle();
+  assert.deepEqual(seen, [], 'something left before the user answered');
+  assert.equal(forms(out)[0].params.message.split('\n\n')[0], [
+    'Send 3 × create_rule to Truora, on your live account?',
+    'name: "Alta"; "Baja"; "Cambio"',
+    'In all: type "identity_process", status "disabled"',
+  ].join('\n'));
+  await answer(server, forms(out)[0], accept);
+  const r = await pending;
+  assert.equal(forms(out).length, 1);
+  assert.equal(r.result.isError, undefined);
+  assert.deepEqual(bodies.map((body) => new URLSearchParams(body).get('name')), ['Alta', 'Baja', 'Cambio']);
+  assert.match(text(r), /^All 3 calls of create_rule were done\./);
+  const kept = logLines(logRoot);
+  assert.deepEqual(kept.map((line) => [line.tool, line.arguments, line.repeat]), RULES.map((args, i) => ['create_rule', args, { call: i + 1, of: 3 }]));
+  for (const line of kept) assert.ok(text(r).includes(line.id), 'the answer names the entry of each call');
+});
+
+test('its form names what each call acts on and says what the write does, whole in four lines', async () => {
+  assert.equal(await formOfRepeat(again('delete_check', checks(4))), [
+    'Send 4 × delete_check to Truora, on your live account? DESTRUCTIVE.',
+    'Check: "Ana Lima"; "Beto Lima"; "Carla Lima"; "Diego Lima"',
+    'In all: its type person, its country MX, its status completed',
+  ].join('\n'));
+  assert.equal(await formOfRepeat(again('create_check', ['LOMA900101', 'GOPE910202'].map((national_id) => ({ body: { ...CHECK_CALL.body, national_id } })))), [
+    'Send 2 × create_check to Truora, on your live account? Billed.',
+    'national_id: "LOMA900101"; "GOPE910202"',
+    'In all: country "MX", type "person", user_authorized true',
+  ].join('\n'));
+  assert.equal(await formOfRepeat(again('send_chat_message', ['CHT1', 'CHT2'].map((chat_id) => ({ chat_id, body: { message: 'Your documents are ready' } })))), [
+    'Send 2 × send_chat_message to Truora, on your live account?',
+    'Messages people.',
+    'chat_id: "CHT1"; "CHT2"',
+    'In all: message "Your documents are ready"',
+  ].join('\n'));
+  // One of several flows that people are using is told, as in its own form.
+  const flows = [FLOW_ID, FLOW_ID.replace('IPF0', 'IPF1')].map((flow_id) => ({ flow_id, body: { name: 'New' } }));
+  const published = async (url) => reply(200, { flow_id: url.split('/').at(-1), name: url.includes('IPF1') ? 'Onboarding' : 'Draft', type: url.includes('IPF1') ? 'permanent' : 'draft' })();
+  assert.equal(await formOfRepeat(again('update_flow', flows), { fetch: published }), [
+    'Send 2 × update_flow to Truora, on your live account? Publishes at once.',
+    'Flow, its type: "Draft", draft; "Onboarding", permanent',
+    'In all: name "New"',
+  ].join('\n'));
+});
+
+test('two with the same name are told apart by their ids, and one without a name shows its whole id', async () => {
+  const names = ['Ana', 'Ana', undefined];
+  const fetch = async (url) => { const n = Number(url.at(-1)); return n === 3 ? reply(503, {})() : reply(200, { check_id: checkId(n), first_name: names[n] })(); };
+  const message = await formOfRepeat(again('delete_check', checks(3)), { fetch });
+  assert.ok(message.includes(`Check: "Ana" …000000; "Ana" …000001; ${checkId(2)}`) || message.includes(`"Ana" …000001;\n${checkId(2)}`), message);
+  assert.ok((await formOfRepeat(again('delete_check', checks(4).slice(2)), { fetch })).replace(/\n/g, ' ').includes(`${checkId(3)} (not read)`));
+});
+
+test('how each thing stands is left out of the form before a call is', async () => {
+  const states = ['completed', 'in_progress', 'delayed', 'not_started', 'error'];
+  const fetch = async (url) => { const n = Number(url.at(-1)); return reply(200, { check_id: checkId(n), type: n % 2 ? 'person' : 'company', country: 'MX', status: states[n] })(); };
+  const two = await formOfRepeat(again('delete_check', checks(2)), { fetch });
+  assert.match(two, /\nCheck, its type, its status: CHK0+, company,\ncompleted; CHK0+1, person, in_progress\nIn all: its country MX$/);
+  const message = await formOfRepeat(again('delete_check', checks(5)), { fetch });
+  for (const { check_id } of checks(5)) assert.ok(message.includes(check_id), message);
+  assert.doesNotMatch(message, /its (type|status)/);
+  assert.ok(message.split('\n').length <= 4 && message.split('\n').every((line) => [...line].length <= 74), message);
+});
+
+test('a secret is not shown, and the form says when it is not the same in all', async () => {
+  const calls = ['A', 'B'].map((value) => ({ rule_id: RULE_ID, action_id: ACTION_ID, body: { name: `VAR_${value}`, api_token: `hush-${value}` } }));
+  const message = await formOfRepeat(again('create_rule_action', calls.map(({ rule_id, body }) => ({ rule_id, body }))), { fetch: reply(200, { rule_id: RULE_ID, name: 'Webhook prod' }) });
+  assert.match(message, /api_token \(not shown, not the same in all\)/);
+  assert.doesNotMatch(message, /hush/);
+});
+
+test('calls that do not fit whole in the form are not asked for: the answer says how many do', async () => {
+  const seen = [];
+  const { server, out } = modernServer({ fetch: repeatFetch(seen, refuse) });
+  const long = checks(20).map((args, i) => ({ body: { name: `Rule for the sign-ups of branch ${i}`, type: 'identity_process' } }));
+  const r = await modernTool(server, 'repeat_write', again('create_rule', long));
+  assert.equal(r.result.isError, true);
+  const [, fits] = text(r).match(/only the first (\d+) fit.*Nothing was sent/s);
+  assert.ok(Number(fits) > 1 && Number(fits) < 20, fits);
+  assert.deepEqual([changes(seen), out], [[], []]);
+  const message = await formOfRepeat(again('create_rule', long.slice(0, Number(fits))));
+  const shownLines = message.split('\n');
+  assert.ok(shownLines.length <= 4 && shownLines.every((line) => [...line].length <= 74), message);
+  for (const { body } of long.slice(0, Number(fits))) assert.ok(message.replace(/\n/g, ' ').includes(`"${body.name}"`), body.name);
+  assert.doesNotMatch(message, /more/);
+  // One whose own text is longer than a line is never shown in part.
+  const texts = [1, 2].map((n) => ({ body: { name: `${'word '.repeat(40)}${n}` } }));
+  assert.match(text(await modernTool(server, 'repeat_write', again('create_rule', texts))), /send them one at a time with create_rule/);
+});
+
+test('every call is checked before the user is asked: one wrong and none is sent', async () => {
+  const { server, asked, out } = modernServer();
+  const refused = async (args, why) => {
+    const r = await modernTool(server, 'repeat_write', args);
+    assert.equal(r.result.isError, true, String(why));
+    assert.match(text(r), why);
+  };
+  await refused(again('delete_check', [{ check_id: checkId(1) }, { check_id: 'a/b' }, { id: 'x' }]), /call 2: 'check_id' is not something Truora takes.*call 3: 'id' is not an argument of delete_check.*Nothing was sent/s);
+  await refused(again('create_rule', [RULES[0], { body: { name: '[hidden]' } }]), /call 2: 'body' carries \[hidden\]/);
+  await refused(again('delete_check', [...checks(2), ...checks(1)]), /calls 1 and 3 are the same/);
+  await refused(again('delete_check', checks(1)), /'calls' must hold 2 to 20 items/);
+  await refused(again('delete_check', checks(21)), /'calls' must hold 2 to 20 items/);
+  await refused(again('delete_check', ['x', 'y']), /'calls' must hold only objects/);
+  await refused(again('get_check', checks(2)), /get_check only reads/);
+  await refused(again('no_such_tool', checks(2)), /no tool 'no_such_tool'/);
+  await refused(again('repeat_write', checks(2)), /repeat_write cannot be repeated/);
+  await refused({ tool: 'delete_check' }, /'calls' is missing/);
+  assert.deepEqual([asked, out], [[], []]);
+});
+
+test('one Truora says is not there is a wrong call: nothing is asked', async () => {
+  const seen = [];
+  const { server } = modernServer({ fetch: async (url, init) => { seen.push(`${init.method} ${url}`); return url.endsWith('1') ? reply(404, { message: 'not found' })() : reply(200, { check_id: checkId(0), status: 'completed' })(); } });
+  const r = await modernTool(server, 'repeat_write', again('delete_check', checks(3)));
+  assert.equal(r.result.isError, true);
+  assert.match(text(r), new RegExp(`call 2: Truora has no check ${checkId(1)}.*Nothing was sent`, 's'));
+  assert.deepEqual(changes(seen), []);
+});
+
+test('with writes off it is not offered, and called anyway it is refused before the key or Truora', async () => {
+  for (const level of ['all', 'destructive', 'none']) {
+    const server = quiet({ level });
+    const { tools } = (await modernCall(server, 'tools/list')).result;
+    assert.ok(!tools.some((row) => row.name === 'repeat_write'), level);
+    const r = await modernTool(server, 'repeat_write', again('create_rule', RULES));
+    assert.equal(r.result.isError, true);
+    assert.match(text(r), /repeat_write changes something at Truora, and writes are off/);
+  }
+});
+
+test('without a key, or with one that is cut, it says so and nothing is asked', async () => {
+  for (const [key, why] of [['', /There is no Truora key/], ['eyJhbGciOi.cut', /The Truora key is cut/]]) {
+    const { server, asked } = modernServer({ readKey: () => key });
+    const r = await modernTool(server, 'repeat_write', again('delete_check', checks(2)));
+    assert.equal(r.result.isError, true);
+    assert.match(text(r), why);
+    assert.deepEqual(asked, []);
+  }
+});
+
+test('its approval is good for that very list, once', async () => {
+  const seen = [];
+  const { server } = modernServer({ fetch: repeatFetch(seen) });
+  const args = again('delete_check', checks(3));
+  const state = async () => (await modernTool(server, 'repeat_write', args)).result.requestState;
+  const retry = (other, requestState) => modernTool(server, 'repeat_write', other, { inputResponses: approve, requestState }, {}, 2);
+  for (const other of [again('delete_check', checks(2)), again('delete_check', checks(4)), again('delete_check', checks(3).reverse()), again('create_check_pdf', checks(3))]) {
+    assert.match(text(await retry(other, await state())), /given for another call/);
+  }
+  assert.deepEqual(changes(seen), []);
+  // Neither does it serve for one of its calls, sent on its own.
+  const single = await modernTool(server, 'delete_check', checks(1)[0], { inputResponses: approve, requestState: await state() }, {}, 2);
+  assert.match(text(single), /given for another call/);
+  const requestState = await state();
+  assert.equal((await retry(args, requestState)).result.isError, undefined);
+  assert.equal(changes(seen).length, 3);
+  assert.match(text(await retry(args, requestState)), /already used once/);
+  assert.equal(changes(seen).length, 3);
+});
+
+test('declined or closed, none of its calls is sent', async () => {
+  for (const [result, why] of [[{ action: 'decline' }, /the user declined it/], [{ action: 'cancel' }, /the user closed its form/], [{ action: 'accept', content: { confirm: false } }, /without ticking/]]) {
+    const { server, out, asked } = await formClient();
+    const pending = tool(server, 'repeat_write', again('create_rule', RULES));
+    await settle();
+    await answer(server, forms(out)[0], result);
+    const r = await pending;
+    assert.equal(r.result.isError, true);
+    assert.match(text(r), why);
+    assert.deepEqual(changes(asked), []);
+  }
+});
+
+test('it stops at the first error and says which calls were done, which failed and which were not sent', async () => {
+  const seen = [];
+  const logRoot = temp('tr-');
+  const rules = [1, 2, 3, 4].map((n) => ({ rule_id: `RUL${n}` }));
+  const fetch = async (url, init) => (init.method === 'GET'
+    ? (seen.push(`GET ${url}`), reply(200, { rule_id: url.split('/').at(-1), name: `Rule ${url.at(-1)}` })())
+    : repeatFetch(seen, (n) => (n === 2 ? reply(400, { message: 'It has actions.' }) : reply(200, { done: n }))())(url, init));
+  const { server } = modernServer({ logRoot, fetch });
+  const r = await approved(server, 'repeat_write', again('delete_rule', rules));
+  assert.equal(r.result.isError, true);
+  assert.match(text(r), /^1 of 4 calls of delete_rule was done; call 2 failed; calls 3 and 4 were not sent\./);
+  assert.match(text(r), /call 2: Truora answered 400: .*It has actions/);
+  assert.equal(changes(seen).length, 2);
+  // Each one that went kept its copy first.
+  assert.deepEqual(logLines(logRoot).map((line) => [line.arguments.rule_id, line.sent, line.status, line.before && line.before.response.name, line.repeat.call]), [
+    ['RUL1', false, null, 'Rule 1', 1], ['RUL1', undefined, 200, 'Rule 1', 1], ['RUL2', false, null, 'Rule 2', 2], ['RUL2', undefined, 400, 'Rule 2', 2],
+  ]);
+});
+
+test('a call that got no answer stops the rest and is said to have perhaps arrived', async () => {
+  const seen = [];
+  const { server } = modernServer({ fetch: repeatFetch(seen, async (n) => { if (n === 2) throw new TypeError('fetch failed'); return reply(200, {})(); }) });
+  const r = await approved(server, 'repeat_write', again('delete_check', checks(3)));
+  assert.equal(r.result.isError, true);
+  assert.match(text(r), /^1 of 3 calls of delete_check was done; call 2 got no answer and may have arrived; call 3 was not sent\./);
+  assert.match(text(r), /fetch failed.*check with a read before sending it again/s);
+  assert.equal(changes(seen).length, 2);
+});
+
+test('a call whose copy cannot be kept is not sent, nor are those after it', async () => {
+  const seen = [];
+  let reading = 0;
+  const rules = [1, 2, 3].map((n) => ({ rule_id: `RUL${n}` }));
+  const { server } = modernServer({ fetch: async (url, init) => { if (init.method === 'GET') { reading += 1; return reading > 4 ? reply(500, {})() : reply(200, { rule_id: 'RUL', name: `Rule ${url.at(-1)}` })(); } return repeatFetch(seen)(url, init); } });
+  const r = await approved(server, 'repeat_write', again('delete_rule', rules));
+  assert.match(text(r), /^1 of 3 calls of delete_rule was done; call 2 could not be sent; call 3 was not sent\./);
+  assert.equal(changes(seen).length, 1);
+});
+
+test('a call the client cancels while it runs sends no more', async () => {
+  const seen = [];
+  let server;
+  const fetch = repeatFetch(seen, async (n) => { if (n === 2) await server.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } }); return reply(200, {})(); });
+  ({ server } = modernServer({ fetch }));
+  const r = await approved(server, 'repeat_write', again('create_rule', RULES));
+  assert.equal(changes(seen).length, 2);
+  assert.match(text(r), /^2 of 3 calls of create_rule were done; call 3 was not sent: the call was cancelled\./);
+  assert.equal(r.result.isError, true);
+});
+
+test('while it runs the client hears how many are done', async () => {
+  const { server, out } = await formClient();
+  const pending = call(server, 'tools/call', { name: 'repeat_write', arguments: again('create_rule', RULES), _meta: { progressToken: 'p' } });
+  await settle();
+  await answer(server, forms(out)[0], accept);
+  await pending;
+  assert.deepEqual(out.filter((message) => message.method === 'notifications/progress').map(({ params }) => params.message), ['1 of 3 sent', '2 of 3 sent', '3 of 3 sent']);
+});
+
+test('it asks as the write it repeats does, at each level', async () => {
+  for (const [level, name, calls, asksFirst] of [
+    ['all', 'create_rule', RULES, true], ['destructive', 'create_rule', RULES, false], ['destructive', 'delete_check', checks(2), true], ['none', 'delete_check', checks(2), false],
+  ]) {
+    const logRoot = temp('tr-');
+    const { server, asked } = modernServer({ level, logRoot });
+    const r = await modernTool(server, 'repeat_write', again(name, calls));
+    assert.equal(r.result.resultType, asksFirst ? 'input_required' : 'complete', `${level} ${name}`);
+    assert.equal(changes(asked).length, asksFirst ? 0 : calls.length, `${level} ${name}`);
+    if (!asksFirst) assert.ok(logLines(logRoot).every((line) => line.asked === false));
+  }
+});
+
+test('a client that cannot ask is offered it only when some write goes without asking, and never for one that asks', async () => {
+  const plain = { capabilities: {}, name: 'other' };
+  const offered = async (level, meta) => (await modernCall(modernServer({ level }).server, 'tools/list', {}, meta)).result.tools.find((row) => row.name === 'repeat_write');
+  for (const meta of [plain, { ...CLAUDE, capabilities: {} }]) {
+    assert.equal(await offered('all', meta), undefined);
+    for (const level of ['destructive', 'none']) assert.equal((await offered(level, meta))._meta, undefined);
+    const { server, asked } = modernServer({ level: 'destructive' });
+    const r = await modernTool(server, 'repeat_write', again('delete_check', checks(2)), {}, meta);
+    assert.equal(r.error.code, -32021);
+    assert.deepEqual(asked, []);
+    assert.equal((await modernTool(server, 'repeat_write', again('create_rule', RULES), {}, meta)).result.isError, undefined);
+  }
+  assert.match((await offered('all', {})).description, /Runs only after the user approves the whole list, in one form\.$/);
+  assert.match((await offered('destructive', {})).description, /Asks the user, once for the whole list, when the write it repeats asks\.$/);
+  assert.match((await offered('none', {})).description, /Runs at once: this server was set up not to ask for it\.$/);
+  assert.equal((await offered('all', {})).annotations.destructiveHint, true);
+});
+
+test('a write that gives a task on its own gives its first answer when repeated', async () => {
+  const { server } = modernServer({ fetch: reply(200, checkOf('not_started')) });
+  const calls = ['LOMA900101', 'GOPE910202'].map((national_id) => ({ body: { ...CHECK_CALL.body, national_id } }));
+  const r = await approved(server, 'repeat_write', again('create_check', calls), FOLLOWS);
+  assert.equal(r.result.resultType, 'complete');
+  assert.match(text(r), /^All 2 calls of create_check were done\./);
 });

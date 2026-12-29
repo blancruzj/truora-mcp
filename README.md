@@ -3,7 +3,7 @@
 An unofficial [MCP](https://modelcontextprotocol.io) server for the [Truora](https://www.truora.com) API, built
 for working with an AI agent without handing it the personal data of the people you verify:
 
-- **177 tools**: 84 reads and 93 writes over Truora's API (Digital Identity flows and processes, background
+- **178 tools**: 84 reads and 94 writes over Truora's API (Digital Identity flows and processes, background
   checks, rules and their webhook actions, users and roles, WhatsApp, customers and the Validator Suite).
 - **Writes are off by default.** Until you start the server with `TRUORA_ALLOW_WRITES=1` it offers the reads
   only, and refuses a write if one is called anyway.
@@ -171,7 +171,7 @@ and the temporary one, and a host it has not reached before asks once per sessio
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `TRUORA_API_KEY` | not set | The API key. When it is not set, on macOS the server reads the Keychain item `truora-mcp`; elsewhere a tool call answers with how to set the key. |
-| `TRUORA_ALLOW_WRITES` | not set (writes off) | `1` offers the 93 writes, each asking before it runs. Any other value leaves writes off. |
+| `TRUORA_ALLOW_WRITES` | not set (writes off) | `1` offers the 94 writes, each asking before it runs. Any other value leaves writes off. |
 | `TRUORA_APPROVAL` | `all` | Which writes ask you first: `all`, `destructive` or `none`. See [How much it asks](#how-much-it-asks). |
 | `XDG_STATE_HOME` | `~/.local/state` | When set to an absolute path, the log goes to `$XDG_STATE_HOME/truora-mcp/`. |
 
@@ -261,13 +261,31 @@ enrollments…) have no copy.
 | Contacts | 3 | 4 | `list_contacts`, `create_contact`, `update_contact` |
 | Customers | 11 | 6 | `list_customers`, `list_customer_transactions`, `create_segment` |
 | Validator Suite | 11 | 9 | `get_validation`, `create_validation`, `update_validator_config` |
-| **Total** | **84** | **93** | |
+| This server's own | 0 | 1 | `repeat_write` |
+| **Total** | **84** | **94** | |
 
 A read is named `get_…` or `list_…` and is a `GET`; a write is named for what it does, starting with a verb.
 [`lib/operations.js`](lib/operations.js) lists every request with its host, path and what it takes, and says
 what was left out on purpose and why. A write takes the request's body as `body` and sends it to Truora as it
 is (as JSON, or form-encoded where Truora expects a form), so every option in Truora's documentation is
 available. A list whose items are long shows each item's own fields and names the read that gives one whole.
+
+**Several calls of the same write** need one approval instead of one each: `repeat_write` takes the name of a write
+and 2 to 20 calls of it. Every call is checked before you are asked, and one that is wrong stops them all. The
+form shows, in its four lines, how many there are, that they go to your live account, whether they delete, cost,
+message someone or publish, what each one changes, and once what they have in common:
+
+```
+Send 4 × delete_check to Truora, on your live account? DESTRUCTIVE.
+Check: "Ana Lima"; "Beto Ruiz"; "Carla Soto"; "Diego Paz"
+In all: its type person, its country MX, its status completed
+```
+
+Nothing in it is folded away or counted as "more": when the calls do not fit, nothing is asked and the agent is
+told how many do (five, for records that have no name and show their whole id). Your approval is for that very
+list, once. The calls go one by one, in order, each with the copy it keeps and its own line in the log, and stop
+at the first that fails; the agent is told which were done, which failed (or may have arrived without an answer)
+and which were not sent. It is off with the writes, and asks when the write it repeats asks.
 
 **What takes a while.** A client that follows MCP tasks (Claude Code 2.1.304 or newer) gets a task for a
 background check, a batch, a batch's report, the PDF of a check, and the PDF or the recordings of a process that
@@ -351,7 +369,8 @@ depends on the client:
   allow", an allowlist) does not skip it. While the form waits, the server tells the client every 10 seconds that
   the call is alive, so it is not dropped after a minute.
 - **A Claude Code too old to show forms** asks with its own prompt, because the write carries the
-  `anthropic/requiresUserInteraction` mark.
+  `anthropic/requiresUserInteraction` mark. It is not offered `repeat_write` for writes that ask, since only the
+  server's form shows a list whole.
 - **Any other client** is offered the reads, and only the writes you chose not to be asked for.
 
 **MCP 2026-07-28.** A client that speaks the stateless revision of MCP sends its protocol version,
