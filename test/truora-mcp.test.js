@@ -2038,8 +2038,8 @@ test('each skill is listed with its front matter and every file of its folder, b
 test('a skill names only tools this server has, and links only to files it brings', () => {
   const { loadSkills } = require('../lib/skills.js');
   const { files } = loadSkills(SKILLS);
-  const names = new Set(OPERATIONS.map((op) => op.name));
-  const verbs = [...new Set(OPERATIONS.map((op) => op.name.split('_')[0]))].join('|');
+  const names = new Set([...OPERATIONS.map((op) => op.name), ...Object.keys(LOCAL)]);
+  const verbs = [...new Set([...names].map((name) => name.split('_')[0]))].join('|');
   for (const [uri, { text: source }] of files) {
     for (const [, name] of source.matchAll(new RegExp(`\`((?:${verbs})_[a-z_]+)\``, 'g'))) {
       if (name !== 'start_date') assert.ok(names.has(name), `${uri} names ${name}`);
@@ -2047,6 +2047,24 @@ test('a skill names only tools this server has, and links only to files it bring
     for (const [, link] of source.matchAll(/\]\(([^)]+)\)/g)) assert.ok(files.has(new URL(link, uri).href), `${uri} links to ${link}`);
     assert.doesNotMatch(source, /!`|^!|@[a-z]+\/[a-z]/m, `${uri} holds nothing a client would run`);
   }
+});
+
+// What these skills must not lose: each comes from something seen with a real account.
+for (const [name, ...must] of [
+  ['manage-webhooks', /`list_rules`[\s\S]*`list_rule_actions`/, 'one environment', 'without a `condition`', /disabled[\s\S]*Deploy the receiver[\s\S]*enabled/, 'the rest of `config`',
+    '`signing_key`', "stays in the user's log", 'never', '500', 'once more'],
+  ['erase-person-data', '`list_permissions` with `list: "user"`', '`list_processes`', '`list_checks`', '`list_account_validations`', '`list_account_enrollments`', 'only this person',
+    /before you delete[\s\S]*`repeat_write`/, 'by its id', 'search', 'cannot be deleted', 'no tool that deletes the account', 'Truora', '30 days'],
+]) {
+  test(`the skill ${name} keeps what it is for`, () => {
+    const source = fs.readFileSync(path.join(SKILLS, name, 'SKILL.md'), 'utf8');
+    for (const one of must) assert.ok(one instanceof RegExp ? one.test(source) : source.includes(one), String(one));
+  });
+}
+
+test('the README lists every skill', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  for (const name of fs.readdirSync(SKILLS)) assert.ok(readme.includes(`| \`${name}\` |`), name);
 });
 
 test('a skill or a file that is not there is an invalid parameter, and no address leads out of the skills', async () => {

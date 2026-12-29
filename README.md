@@ -212,6 +212,8 @@ see them, such as `/truora:run-background-check`, or ask for the job and Claude 
 | `run-background-check` | Checking a person, a company or a vehicle, one or a spreadsheet of them, and reading the score |
 | `build-identity-flow` | Changing a Digital Identity flow in a draft, trying it, publishing it and going back |
 | `investigate-identity-process` | Finding out why a person could not verify their identity, and what to do next |
+| `manage-webhooks` | Telling another system about Truora's events: creating, moving and turning off rules and their actions |
+| `erase-person-data` | Deleting what Truora holds about one person, and saying what could not be deleted |
 
 They are the files of [`skills/`](skills), the same for every user. They only tell the agent how to use the
 tools: every write they lead to still asks as above. Before Claude loads one by itself it may ask you; **Allow
