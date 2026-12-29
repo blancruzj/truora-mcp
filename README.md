@@ -287,18 +287,20 @@ In all: its type person, its country MX, its status completed
 Nothing in it is folded away or counted as "more". Every value that is sent shows whole, in two lines when it
 takes them, and only a secret is not shown. How each thing stands (its type, country and status) was read and is
 not sent: without room for it, it is what goes first. When the calls do not fit, nothing is asked and the agent
-is told how many do. Two fields that would read the same are refused, since you could not tell which one is sent.
+is told how many do. Two fields that would read the same are refused, since you could not tell which one is
+sent.
 
-Your approval is for that very list, once. The calls go one by one, in order, each with the copy it keeps and its
-own line in the log, and stop at the first that fails or whose answer the log could not keep; the agent is told
-which were done, which failed (or may have arrived without an answer) and which were not sent. It is off with the writes, and asks when the write it
-repeats asks. It does not take `update_flow`, whose body stands for the whole flow: what it leaves out is lost,
-and only its own form says it.
+Your approval is for that very list, once. The calls go one by one, in order, each with the copy it keeps and
+its own line in the log, and stop at the first that fails or whose answer the log could not keep; the agent is
+told which were done, which failed (or may have arrived without an answer) and which were not sent. It is off
+with the writes, and asks when the write it repeats asks. It does not take `update_flow`, whose body stands for
+the whole flow: what it leaves out is lost, and only its own form says it.
 
 What the calls act on is there by its whole name while it fits. When it does not, what the names share is said
 once and each shows what follows, cut short and never so short that two read the same: `Document "Package A…":
-3520079…; 3520080…`. A record without a name shows its id, or else the last eight characters of it. The agent is asked to show you before, in the chat, the
-list with the full names and ids. Fifteen records without a name fit in a form.
+3520079…; 3520080…`. A record without a name shows its id, or else the last eight characters of it. The agent is
+asked to show you before, in the chat, the list with the full names and ids. Fifteen records without a name fit
+in a form.
 
 **What takes a while.** A client that follows MCP tasks (Claude Code 2.1.304 or newer) gets a task for a
 background check, a batch, a batch's report, the PDF of a check, and the PDF or the recordings of a process that
@@ -441,8 +443,10 @@ A pull request runs those of what it changes for the model, and a release runs t
    fail until all of them agree.
 2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.3.0`.
 3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs every
-   eval and the tests, and stages the version on npm through npm's trusted publishing (no token). If an
-   eval fails nothing is staged; running the job again plays only what had not passed.
+   eval and the tests, and stages the version on npm through npm's trusted publishing (no token). The evals
+   need the repository's secret `ANTHROPIC_API_KEY`, a key of the [Claude Console](https://platform.claude.com)
+   with credit: without it nothing is staged. If an eval fails nothing is staged either; running the job
+   again plays only what had not passed.
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
    then does it go live, and the workflow lists it in the
    [MCP Registry](https://registry.modelcontextprotocol.io). It waits an hour for the approval; after

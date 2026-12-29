@@ -2067,6 +2067,11 @@ for (const [name, ...must] of [
   });
 }
 
+test('the README says what a release needs', () => {
+  const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(readme.slice(readme.indexOf('### Releasing')), /secret `ANTHROPIC_API_KEY`/);
+});
+
 test('the README lists every skill', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   for (const name of fs.readdirSync(SKILLS)) assert.ok(readme.includes(`| \`${name}\` |`), name);
