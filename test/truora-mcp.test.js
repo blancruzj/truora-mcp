@@ -111,10 +111,12 @@ test('started in an empty folder it answers, survives a broken line and leaves t
   assert.deepEqual(fs.readdirSync(cwd), []);
 });
 
-test('an argument on the command line is refused with the usage: there is one environment', () => {
-  const run = spawnSync(process.execPath, [SERVER, 'sandbox'], { input: '', encoding: 'utf8', env: withoutTruora });
-  assert.equal(run.status, 2);
-  assert.match(run.stderr, /usage: truora-mcp/);
+test('an argument on the command line that is not of the log command is refused with the usage: there is one environment', () => {
+  for (const args of [['sandbox'], ['log'], ['log', '0a1b2c3d', 'more'], ['log', 'prod', '0a1b2c3d']]) {
+    const run = spawnSync(process.execPath, [SERVER, ...args], { input: '', encoding: 'utf8', env: withoutTruora });
+    assert.equal(run.status, 2, args.join(' '));
+    assert.match(run.stderr, /usage: truora-mcp\n\s+truora-mcp log <id>/);
+  }
 });
 
 test('the log lives in the XDG state folder, or in ~/.local/state when none is set', () => {
@@ -719,6 +721,72 @@ test('the log keeps 30 days: older entries and files go, newer ones stay', async
   for (const name of ['2026-09-01.jsonl', '2026-09-01-abcd1234.pdf', '2026-10-21.jsonl', 'notes.txt']) fs.writeFileSync(path.join(root, name), 'x');
   await tool(quiet({ readKey: () => 'k-123456789', logRoot: root, fetch: reply(200, {}) }), 'list_flows', {});
   assert.deepEqual(fs.readdirSync(root).sort(), ['2026-10-21.jsonl', '2026-10-22.jsonl', 'notes.txt']);
+});
+
+// `truora-mcp log <id>`: the person reads a whole entry of their log. What it prints is what the
+// agent is not shown, so it goes to a terminal and nowhere else.
+const { showEntry } = require('../lib/log-entry.js');
+const terminal = (isTTY = true) => { const said = { out: '', err: '' }; return { said, out: { isTTY, write: (written) => { said.out += written; } }, err: { write: (written) => { said.err += written; } } }; };
+const entryOf = async (root, date, body, type) => /entry ([0-9a-f]{8})/.exec(text(await tool(
+  quiet({ logRoot: root, readKey: () => 'k-123456789', now: () => new Date(date), fetch: reply(200, body, type) }), 'get_flow', { flow_id: FLOW_ID },
+)))[1];
+
+test('the log command prints a whole entry to a terminal, whatever day it is from', async () => {
+  const root = temp('tr-');
+  const secret = { flow_id: FLOW_ID, name: 'Alta', signing_key: 'invented-secret' };
+  const old = await entryOf(root, '2026-10-01T12:00:00Z', secret);
+  await entryOf(root, '2026-10-09T12:00:00Z', { flow_id: 'other', name: old });
+  const { said, out, err } = terminal();
+  assert.equal(showEntry({ dir: root, id: old, out, err }), 0);
+  const entry = JSON.parse(said.out);
+  assert.deepEqual([entry.id, entry.tool, entry.response], [old, 'get_flow', secret]);
+  assert.equal(said.err, '');
+});
+
+test('the log command names the file kept beside an entry, without the folder it is in', async () => {
+  const root = temp('tr-');
+  const id = await entryOf(root, '2026-10-01T12:00:00Z', Buffer.from('%PDF-1.4'), 'application/pdf');
+  const { said, out, err } = terminal();
+  assert.equal(showEntry({ dir: root, id, out, err }), 0);
+  assert.deepEqual(JSON.parse(said.out).file, { name: `2026-10-01-${id}.pdf`, type: 'application/pdf', bytes: 8 });
+  assert.ok(!said.out.includes(root));
+});
+
+test('the log command prints nothing into a pipe or a file, and says why', async () => {
+  const root = temp('tr-');
+  const id = await entryOf(root, '2026-10-01T12:00:00Z', { flow_id: FLOW_ID });
+  const { said, out, err } = terminal(false);
+  assert.equal(showEntry({ dir: root, id, out, err }), 1);
+  assert.equal(said.out, '');
+  assert.match(said.err, /only to a terminal/);
+  // The real command, whose output here is a pipe, finds the same entry and keeps it to itself.
+  const state = temp('tr-state-');
+  fs.renameSync(root, path.join(state, 'truora-mcp'));
+  const run = spawnSync(process.execPath, [SERVER, 'log', id], { input: '', encoding: 'utf8', env: { ...withoutTruora, XDG_STATE_HOME: state } });
+  assert.deepEqual([run.status, run.stdout], [1, '']);
+  assert.match(run.stderr, /only to a terminal/);
+});
+
+test('the log command knows only the ids of entries, and never says where the log is', () => {
+  const root = temp('tr-');
+  fs.writeFileSync(path.join(root, '2026-10-09.jsonl'), '{"id":"0a1b2c3d","tool":"get_flow"}\nnot json 0a1b2c3e\n');
+  fs.writeFileSync(path.join(root, 'other.jsonl'), '{"id":"0a1b2c3f"}\n');
+  for (const [id, code, error] of [['0a1b2c3d', 0, /^$/], ['0a1b2c3e', 1, /no entry 0a1b2c3e/], ['0a1b2c3f', 1, /no entry/], ['../other', 2, /eight/], [undefined, 2, /eight/]]) {
+    const { said, out, err } = terminal();
+    assert.equal(showEntry({ dir: root, id, out, err }), code, String(id));
+    assert.match(said.err, error);
+    assert.ok(!said.err.includes(root));
+  }
+});
+
+test('nothing in an entry can act on the terminal that shows it', () => {
+  const root = temp('tr-');
+  const name = 'a\u001b[2Jb\u009b2Jc\u202ed é';
+  fs.writeFileSync(path.join(root, '2026-10-09.jsonl'), `${JSON.stringify({ id: '0a1b2c3d', response: { name } })}\n`);
+  const { said, out, err } = terminal();
+  assert.equal(showEntry({ dir: root, id: '0a1b2c3d', out, err }), 0);
+  assert.doesNotMatch(said.out, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
+  assert.equal(JSON.parse(said.out).response.name, name);
 });
 
 test('should Truora echo the key, it is taken out of the answer and of the log', async () => {

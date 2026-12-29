@@ -29,8 +29,9 @@
 // shows). The full answer is kept for the user in the XDG state folder, truora-mcp/ under
 // $XDG_STATE_HOME or ~/.local/state, one file per day, 30 days; a file Truora answers with (a
 // PDF, a report) is kept there too. No answer says where that folder is, and the agent's
-// settings should deny reading it: the unfiltered answers are the user's to read. Starting the
-// server sends nothing, reads no key and writes no file.
+// settings should deny reading it: the unfiltered answers are the user's to read, one entry at a
+// time with `truora-mcp log <id>` (../lib/log-entry.js), which prints only to a terminal. Starting
+// the server sends nothing, reads no key and writes no file.
 //
 // Besides its tools the server gives a modern client skills (../skills, ../lib/skills.js): how to
 // do a whole job with these tools. And what Truora goes on with after it answers (a check, a
@@ -56,6 +57,7 @@ const { OPERATIONS, HOSTS } = require('../lib/operations.js');
 const { LINE, cut, fields, fitting, plain, quoted, summary } = require('../lib/form.js');
 const { loadSkills, EXTENSION: SKILLS_EXTENSION } = require('../lib/skills.js');
 const tasks = require('../lib/tasks.js');
+const { showEntry } = require('../lib/log-entry.js');
 const PACKAGE_VERSION = require('../package.json').version;
 
 // Where the key comes from: this variable when the client sets it, else, on macOS, this
@@ -947,9 +949,14 @@ function createServer({
 }
 
 function main(argv) {
-  if (argv.length > 2) {
-    process.stderr.write('usage: truora-mcp\n');
+  const showing = argv[2] === 'log' && argv.length === 4;
+  if (argv.length > 2 && !showing) {
+    process.stderr.write('usage: truora-mcp\n       truora-mcp log <id>\n');
     process.exit(2);
+  }
+  if (showing) {
+    process.exitCode = showEntry({ dir: logRootFor(process.env, os.homedir()), id: argv[3], out: process.stdout, err: process.stderr });
+    return;
   }
   const { level, unknown } = levelFor();
   if (unknown !== undefined) {

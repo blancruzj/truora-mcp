@@ -304,8 +304,18 @@ default `~/.local/state/truora-mcp/`):
 - the copy taken before a change is a line of its own, written before the change is sent;
 - folders `0700`, files `0600`.
 
-The answer the agent gets names the log entry's id, never the folder. The `Read` deny rule keeps Claude Code's
-file tools out of it, and the sandbox's `denyRead` closes it to every program a shell command starts.
+The answer the agent gets names the log entry's id, never the folder. To read an entry whole, run this in your
+own terminal with that id:
+
+```sh
+npx -y truora-mcp@1.2.0 log 0a1b2c3d
+```
+
+It prints only to a terminal, so a command the agent runs, whose output goes to the agent, gets nothing. That
+is a brake and not a barrier (see [Limits](#limits)). A file kept beside the entry is named in it, not printed.
+
+The `Read` deny rule keeps Claude Code's file tools out of the log, and the sandbox's `denyRead` closes it to
+every program a shell command starts.
 
 ## Limits
 
@@ -319,6 +329,8 @@ They do not stop:
 - **A command you let out of the sandbox.** When a command fails inside it, Claude can ask to run it
   unsandboxed ("Bash command (unsandboxed)"); if you approve, it runs without these limits.
   `"allowUnsandboxedCommands": false` takes that option away.
+- **A made-up terminal.** `truora-mcp log` prints a whole entry only to a terminal, and outside the sandbox a
+  program can pretend to be one. Inside it, the command cannot read the log folder.
 - **Code that runs outside the sandbox,** such as MCP servers and hooks. An agent you let edit their files
   can change what they do. An `Elicitation` hook, for one, can answer this server's forms for you.
 
