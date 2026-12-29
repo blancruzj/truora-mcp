@@ -430,30 +430,38 @@ function createServer({
   const approvals = new Map();
   let asked = 0;
 
+  // Says to the client how a call goes, when the call brought a token for it.
+  function tellerFor(params) {
+    const meta = params._meta;
+    const progressToken = meta && (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') ? meta.progressToken : undefined;
+    if (progressToken === undefined || typeof toClient !== 'function') return null;
+    let progress = 0;
+    return (message) => {
+      progress += 1;
+      toClient({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress, message } });
+    };
+  }
+
   // Asks the user, in a form the client shows, to approve one write. Resolves to null when the
   // user said Yes, else to the failure to answer: a decline, a dismissal, an accept without the
   // Yes, an error from the client, a cancelled call or no answer in time all send nothing.
-  // `sumUp` writes the form's message, which may ask Truora for the name of what is changed.
+  // `sumUp` writes the form's message, which may ask Truora for the name of what is changed; it may
+  // find there what keeps the call from being asked for at all (`wrong`, the failure to answer).
   async function approval(op, sumUp, params, requestId) {
     const refused = refusal(op);
     const cancelled = new Promise((resolve) => { if (requestId !== undefined) approvals.set(requestId, () => resolve({ cancelled: true })); });
     const message = await Promise.race([sumUp(), cancelled]);
-    if (message.cancelled) {
+    if (message.cancelled || message.wrong) {
       approvals.delete(requestId);
-      return refused('the call was cancelled');
+      return message.wrong || refused('the call was cancelled');
     }
     asked += 1;
     const id = `truora-mcp-approval-${asked}`;
     const answered = new Promise((resolve) => answers.set(id, resolve));
     toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: formFor(op, message, session) });
     // While the user reads the form, the client hears every so often that the call is alive.
-    const meta = params._meta;
-    const progressToken = meta && (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') ? meta.progressToken : undefined;
-    let progress = 0;
-    const ticker = progressToken === undefined ? null : setInterval(() => {
-      progress += 1;
-      toClient({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress, message: `Waiting for the user to approve ${op.name}` } });
-    }, progressMs);
+    const say = tellerFor(params);
+    const ticker = say && setInterval(() => say(`Waiting for the user to approve ${op.name}`), progressMs);
     if (ticker) ticker.unref();
     let timer;
     const outcome = await Promise.race([
@@ -493,6 +501,7 @@ function createServer({
   async function approvalInRetry(op, args, sumUp, params, who) {
     const ask = async () => {
       const message = await sumUp();
+      if (message.wrong) return message.wrong;
       return {
         resultType: 'input_required',
         inputRequests: { confirm: { method: 'elicitation/create', params: formFor(op, message, who) } },
@@ -636,30 +645,16 @@ function createServer({
     if (!reads(op) && !writesOn) {
       return failure(`${op.name} changes something at Truora, and writes are off: only the reads are available. To turn writes on, start this server with ${WRITES_VARIABLE}=1 in its environment (with Claude Code: claude mcp add ... -e ${WRITES_VARIABLE}=1 ...); each write then runs only after the user approves that call, in Claude Code or in a form from a client that can show one.`);
     }
-    if (!offered(op, who)) {
-      const why = `${op.name} must be approved by the user, so it is offered only to a client that can ask them: one that shows forms (MCP elicitation), as Claude Code, VS Code and Cursor do. This client did not say it can.`;
-      // A modern client is told, as the protocol has it, which capability it did not declare.
-      if (who.modern) throw new ProtocolError(-32021, why, { requiredCapabilities: { elicitation: { form: {} } } });
-      return failure(why);
-    }
+    if (!offered(op, who)) return cannotAsk(op.name, who);
     const args = params.arguments === undefined ? {} : params.arguments;
     const wrong = problem(op, args);
     if (wrong) return failure(`${op.name}: ${wrong}.`);
 
     const key = keyNow();
-    if (!key) {
-      return failure(`There is no Truora key, so nothing was sent. ${HOW_TO_SET_THE_KEY}`);
-    }
-    // A Truora key is a token of three parts separated by dots. One that starts like a token and
-    // has fewer parts was cut, most likely by macOS's password prompt, and Truora would answer
-    // 401 to it.
-    if (key.startsWith('eyJ') && key.split('.').length < 3) {
-      return failure(`The Truora key is cut: ${key.length} characters and ${key.split('.').length} of the 3 parts of a Truora key (macOS's password prompt keeps only 128). Nothing was sent. To give it whole: ${HOW_TO_SET_THE_KEY}`);
-    }
-    const withoutKey = without(key);
-
-    // The user approves this very call in a form before it leaves, the copy below included. Only
-    // the name of what it acts on is read before, to say it in the form.
+    const unusable = wrongWith(key);
+    if (unusable) return failure(unusable);
+    // The user approves this very call in a form before it leaves, the copy kept before a change
+    // included. Only the name of what it acts on is read before, to say it in the form.
     if (asks(op) && !asksByItself(who)) {
       const sumUp = async () => {
         const target = targetOf(args);
@@ -668,75 +663,106 @@ function createServer({
         // What it was is told against what it will be only when the read is of that very thing.
         return summaryOf(op, args, target, said, takesBody(op) && op.backup === target.reader ? held : undefined);
       };
-      const refused = who.modern ? await approvalInRetry(op, args, sumUp, params, who) : await approval(op, sumUp, params, requestId);
+      const refused = await approvalOf(op, args, sumUp, params, requestId, who);
       if (refused) return refused;
     }
+    const sent = await perform(op, args, key);
+    if (sent.state !== 'answered') return failure(sent.kept ? `${sent.said}\n\n${sent.kept.note}` : sent.said);
+    return taskFor(op, args, sent.answer, sent.entry, who) || deliver(op, sent.answer, sent.entry);
+  }
+  // What keeps a key from being used, or null. A Truora key is a token of three parts separated by
+  // dots. One that starts like a token and has fewer parts was cut, most likely by macOS's password
+  // prompt, and Truora would answer 401 to it.
+  function wrongWith(key) {
+    if (!key) return `There is no Truora key, so nothing was sent. ${HOW_TO_SET_THE_KEY}`;
+    if (key.startsWith('eyJ') && key.split('.').length < 3) {
+      return `The Truora key is cut: ${key.length} characters and ${key.split('.').length} of the 3 parts of a Truora key (macOS's password prompt keeps only 128). Nothing was sent. To give it whole: ${HOW_TO_SET_THE_KEY}`;
+    }
+    return null;
+  }
+  // A write that must be approved, called by a client that cannot ask the user. A modern client is
+  // told, as the protocol has it, which capability it did not declare.
+  function cannotAsk(name, who) {
+    const why = `${name} must be approved by the user, so it is offered only to a client that can ask them: one that shows forms (MCP elicitation), as Claude Code, VS Code and Cursor do. This client did not say it can.`;
+    if (who.modern) throw new ProtocolError(-32021, why, { requiredCapabilities: { elicitation: { form: {} } } });
+    return failure(why);
+  }
+  const approvalOf = (op, args, sumUp, params, requestId, who) => (
+    who.modern ? approvalInRetry(op, args, sumUp, params, who) : approval(op, sumUp, params, requestId));
 
+  // Sends one call that nothing keeps from leaving any more, the copy of what it changes first.
+  // `state` says how it went: `answered`, with Truora's answer still to be delivered and what its
+  // line of the log says (`entry`); else with what to tell the agent (`said`): `unsent`, when
+  // nothing left, or `lost`, when it left and got no answer, with its entry of the log (`kept`).
+  // `also` are fields its lines there carry besides.
+  async function perform(op, args, key, also = {}) {
+    const withoutKey = without(key);
     // A change to a flow, a rule, an action or another setting waits for a copy of how it stands
     // now.
     let before;
     if (op.backup) {
+      const unsent = (why) => ({ state: 'unsent', said: `${op.name}: ${why}, so nothing was sent.` });
       const reader = byName.get(op.backup);
       const readArgs = Object.fromEntries(pathNames(reader).map((name) => [name, args[name]]));
       let copy;
       try {
         copy = await readAnswer(await send(reader, urlFor(reader, readArgs), key), withoutKey);
       } catch (error) {
-        return failure(`${op.name}: what it would change could not be read first (${withoutKey(error.message)}), so nothing was sent.`);
+        return unsent(`what it would change could not be read first (${withoutKey(error.message)})`);
       }
       if (!(copy.status >= 200 && copy.status < 300)) {
-        return failure(`${op.name}: what it would change could not be read first (Truora answered ${copy.status} to ${reader.name}), so nothing was sent.`);
+        return unsent(`what it would change could not be read first (Truora answered ${copy.status} to ${reader.name})`);
       }
       before = { tool: reader.name, status: copy.status, response: parsed(copy) };
       // The copy is kept before the change leaves, in a line of its own. Kept only with the
       // result, it would be lost exactly when the log cannot be written, with the change
       // already made. The line of the result holds it too.
-      const copyKept = record({ tool: op.name, arguments: args, before, sent: false, status: null });
-      if (copyKept.id === null) {
-        return failure(`${op.name}: the copy of what it would change could not be saved to the user's log (${copyKept.why}), so nothing was sent.`);
-      }
+      const copyKept = record({ tool: op.name, arguments: args, before, sent: false, status: null, ...also });
+      if (copyKept.id === null) return unsent(`the copy of what it would change could not be saved to the user's log (${copyKept.why})`);
     }
 
-    const entry = { tool: op.name, arguments: args, ...(reads(op) || asks(op) ? {} : { asked: false }), ...(before ? { before } : {}) };
-    let answer;
+    const entry = { tool: op.name, arguments: args, ...(reads(op) || asks(op) ? {} : { asked: false }), ...(before ? { before } : {}), ...also };
     try {
-      answer = await readAnswer(await send(op, urlFor(op, args), key, args.body), withoutKey);
+      return { state: 'answered', answer: await readAnswer(await send(op, urlFor(op, args), key, args.body), withoutKey), entry };
     } catch (error) {
       const why = withoutKey(error.message);
-      if (reads(op)) return failure(`Truora could not be asked: ${why}`);
+      if (reads(op)) return { state: 'unsent', said: `Truora could not be asked: ${why}` };
       // A write that got no answer may already have left: it is kept, so nobody sends it again
       // without looking first.
       const kept = record({ ...entry, status: null, response: why });
-      return failure(`${op.name} got no answer from Truora: ${why}. It may have reached Truora all the same: check with a read before sending it again.\n\n${kept.note}`);
+      return { state: 'lost', kept, said: `${op.name} got no answer from Truora: ${why}. It may have reached Truora all the same: check with a read before sending it again.` };
     }
-
-    return taskFor(op, args, answer, entry, who) || deliver(op, answer, entry);
   }
 
-  // An answer of Truora, kept whole for the user and filtered for the agent.
-  function deliver(op, answer, entry) {
+  // An answer of Truora, kept whole for the user: whether it was good (`fine`), what the agent is
+  // told of it, filtered (`said`), and its entry of the log (`kept`).
+  function receive(op, answer, entry, indent = 2) {
     const { status } = answer;
     const fine = status >= 200 && status < 400;
     if (answer.location !== undefined) {
-      const kept = record({ ...entry, status, location: answer.location });
-      return { content: [{ type: 'text', text: `Truora answered ${status}: what was asked for waits at a link, kept for the user.\n\n${kept.note}` }] };
+      return { fine, kept: record({ ...entry, status, location: answer.location }), said: `Truora answered ${status}: what was asked for waits at a link, kept for the user.` };
     }
     if (answer.file) {
-      const kept = record({ ...entry, status, file: answer.file });
-      const said = `Truora answered ${status} with a file (${answer.file.type || 'no type'}, ${answer.file.data.length} bytes), kept for the user.\n\n${kept.note}`;
-      return fine ? { content: [{ type: 'text', text: said }] } : failure(said);
+      return {
+        fine, kept: record({ ...entry, status, file: answer.file }),
+        said: `Truora answered ${status} with a file (${answer.file.type || 'no type'}, ${answer.file.data.length} bytes), kept for the user.`,
+      };
     }
     const body = parsed(answer);
     const kept = record({ ...entry, status, response: body === undefined ? null : body });
     if (body === undefined || typeof body === 'string') {
       // Text that is not JSON is not shown. A 2xx still means it was done: a write is not to be
       // sent again.
-      const said = `Truora answered ${status} ${body === undefined ? 'with no content' : 'with something that is not JSON'}.\n\n${kept.note}`;
-      return fine ? { content: [{ type: 'text', text: said }] } : failure(said);
+      return { fine, kept, said: `Truora answered ${status} ${body === undefined ? 'with no content' : 'with something that is not JSON'}.` };
     }
-    if (!fine) return failure(`Truora answered ${status}: ${JSON.stringify(filter(body, { shows: op.shows, error: true }))}\n\n${kept.note}`);
+    if (!fine) return { fine, kept, said: `Truora answered ${status}: ${JSON.stringify(filter(body, { shows: op.shows, error: true }))}` };
     const seen = filter(body, { shows: op.shows, reveal: op.reveal });
-    return { content: [{ type: 'text', text: `${JSON.stringify(op.item ? listed(seen, op.item) : seen, null, 2)}\n\n${kept.note}` }] };
+    return { fine, kept, said: JSON.stringify(op.item ? listed(seen, op.item) : seen, null, indent) };
+  }
+  function deliver(op, answer, entry) {
+    const { fine, said, kept } = receive(op, answer, entry);
+    const text = `${said}\n\n${kept.note}`;
+    return fine ? { content: [{ type: 'text', text }] } : failure(text);
   }
 
   // Tasks: work that Truora goes on with after it answers (`task` in ../lib/operations.js). A
