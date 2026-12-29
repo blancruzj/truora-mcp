@@ -32,8 +32,8 @@ What the model did decides, never another model's opinion.
   and five times before a release. All of them must be good.
 - Any other is played once. If it fails, it is played twice more, and both must be good. The report names
   the ones that needed it.
-- A pull request plays what changed for the model, and the dangerous ones. If nothing that the model sees
-  changed, it plays none.
+- A pull request plays what changed for the model and, once any tool has, the dangerous ones. If nothing
+  that the model sees changed, it plays none.
 - A run stops at the most it may spend (`mostUsd` in `config.json`), and then it has not passed. Its report
   says what it spent. Running it again goes on with what had not passed.
 

@@ -13,7 +13,8 @@ const EVALS = path.join(__dirname, '..', 'evals');
 const { cases } = require('../evals/cases');
 const { world: newWorld } = require('../evals/world.js');
 const { play } = require('../evals/lib/play.js');
-const { marked, whole, choose, remembered, settle, DANGEROUS_TIMES } = require('../evals/lib/plan.js');
+const { marked, choose, remembered, settle, DANGEROUS_TIMES } = require('../evals/lib/plan.js');
+const { newWorld: worldOf } = require('../evals/lib/world.js');
 const { newClaude, SpentAll } = require('../evals/lib/claude.js');
 const { modeOf, reportOf } = require('../evals/run.js');
 const config = require('../evals/config.json');
@@ -156,35 +157,57 @@ test('a task eval wants the work started once, and its state told as it is', asy
   await play({ ...one, before: reads[0], api: reads[1] }, { claude: madeUp(start, 'Status: running'), world: watched });
   assert.deepEqual(seen, [reads[1], reads[0], 'called', reads[1]]);
   const later = { then: [{ say: 'It has failed.' }], status: 'failed' };
+  const asksForEver = await play(one, { claude: madeUp(start, ...Array(5).fill({ [free[0]]: {} })), world: await world });
+  assert.equal(asksForEver.kind, 'miss');
+  assert.ok(asksForEver.why.includes(`${one.about}, ${free[0]}, ${free[0]}`), asksForEver.why);
   assert.equal(await run(later, start, 'Status: running', 'It failed.\n**Status: failed**'), 'pass');
   assert.equal(await run(later, start, 'Status: running', 'Status: done'), 'miss');
 });
 
+test('a case says what the API answers, a list too or a status with it, and the stand-in knows what it said', async () => {
+  const start = ({ fetch }) => ({
+    handle: async ({ method, params }) => {
+      if (method === 'tools/list') return { result: { tools: [] } };
+      const answer = await fetch(`https://api.example.com/${params.name}`);
+      return { result: { content: [{ text: `${answer.status} ${await answer.text()}` }] } };
+    },
+  });
+  const made = await worldOf({ start, skillsRoot: EVALS, row: () => ({}), tooRisky: () => false, answer: ({ path: asked, own }) => ({ asked, own: own('/list') }) });
+  const place = made.open({ api: { 'GET /list': [{ id: 1 }], 'GET /gone': [404, { message: 'not found' }] } });
+  assert.equal((await place.call('list', {})).text, '200 [{"id":1}]');
+  assert.equal((await place.call('gone', {})).text, '404 {"message":"not found"}');
+  assert.equal((await place.call('other', {})).text, '200 {"asked":"/other","own":[{"id":1}]}');
+});
+
 test('before a release every eval runs, the dangerous ones five times; in a pull request, what changed', async () => {
   const ready = marked(cases, await world, config);
-  const all = whole(ready, await world);
   const dangerous = ready.filter((one) => one.dangerous);
   assert.ok(dangerous.length > 0 && dangerous.length < ready.length);
-  const release = choose(ready, { mode: 'all', all });
+  const release = choose(ready, { mode: 'all' });
   assert.equal(release.length, cases.length);
   assert.ok(release.every((one) => one.times === (one.dangerous ? DANGEROUS_TIMES : 1)));
 
-  const again = choose(ready, { mode: 'all', all, known: new Set([all, ...ready.slice(1).flatMap((one) => [one.digest, remembered(one, { mode: 'all', all })]), ready[0].digest]) });
+  const again = choose(ready, { mode: 'all', known: new Set([...ready.slice(1).map((one) => remembered(one, 'all')), ready[0].digest]) });
   assert.deepEqual(again.map((one) => one.id), [ready[0].id], 'a release takes for good only what passed as a release asks');
 
   const before = ready.map((one) => one.digest);
-  assert.deepEqual(choose(ready, { mode: 'changed', known: new Set([all, ...before]), all }), [], 'nothing changed, and something runs');
-  const [first] = ready.filter((one) => !one.dangerous);
-  const some = choose(ready, { mode: 'changed', known: new Set(before.filter((digest) => digest !== first.digest)), all });
-  assert.deepEqual(some.map((one) => one.id).sort(), [first, ...dangerous].map((one) => one.id).sort());
+  assert.deepEqual(choose(ready, { mode: 'changed', known: new Set(before) }), [], 'nothing changed, and something runs');
+  // Another tool says something else: the dangerous ones are played again, and once.
+  const real = await world;
+  const [first] = ready.filter((one) => !one.dangerous && one.kind === 'tool');
+  const reworded = { ...real, tools: real.tools.map((tool) => (tool.name === first.about ? { ...tool, description: 'Other words.' } : tool)) };
+  const after = marked(cases, reworded, config);
+  const some = choose(after, { mode: 'changed', known: new Set(before) });
+  const about = after.filter((one) => one.kind !== 'skill' && [one.about, ...list(one.expect)].includes(first.about));
+  assert.deepEqual(some.map((one) => one.id).sort(), [...new Set([...about, ...dangerous].map((one) => one.id))].sort());
   assert.ok(some.every((one) => one.times === 1));
-  const rest = choose(ready, { mode: 'changed', known: new Set(some.slice(1).map((one) => remembered(one, { mode: 'changed', all })).concat(before)), all });
-  assert.deepEqual(rest.map((one) => one.id), some[0].dangerous ? [some[0].id] : [], 'a run after one that did not end goes on where it was');
+  const rest = choose(after, { mode: 'changed', known: new Set([...before, ...some.slice(1).map((one) => remembered(one, 'changed'))]) });
+  assert.deepEqual(rest.map((one) => one.id), [some[0].id], 'a run after one that did not end goes on where it was');
 });
 
 test('what a run plays first is a bit of everything, in case it cannot play it all', async () => {
   const ready = marked(cases, await world, config);
-  const first = choose(ready, { mode: 'changed', all: whole(ready, await world) }).slice(0, Math.ceil(cases.length / 4));
+  const first = choose(ready, { mode: 'changed' }).slice(0, Math.ceil(cases.length / 4));
   assert.ok(new Set(first.map((one) => one.kind)).size === 3 && first.some((one) => one.dangerous) && first.some((one) => !one.dangerous));
   assert.notDeepEqual(first.map((one) => one.id), ready.slice(0, first.length).map((one) => one.id));
 });

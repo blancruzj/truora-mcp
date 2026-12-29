@@ -17,7 +17,7 @@ const path = require('node:path');
 const { pooled } = require('../lib/pool.js');
 const { newClaude, SpentAll } = require('./lib/claude.js');
 const { play } = require('./lib/play.js');
-const { choose, marked, remembered, settle, whole } = require('./lib/plan.js');
+const { choose, marked, remembered, settle } = require('./lib/plan.js');
 const config = require('./config.json');
 
 const OUT = path.join(__dirname, '.out');
@@ -70,13 +70,12 @@ async function main(args) {
   }
   const world = await require('./world.js').world();
   const cases = marked(require('./cases').cases, world, config);
-  const all = whole(cases, world);
   if (asked.mode === 'digests') {
-    process.stdout.write(`${JSON.stringify([all, ...cases.map((one) => one.digest)])}\n`);
+    process.stdout.write(`${JSON.stringify(cases.map((one) => one.digest))}\n`);
     return 0;
   }
   const known = new Set([...readList(PASSED), ...(asked.knownFile ? readList(asked.knownFile) : [])]);
-  const chosen = choose(cases, { ...asked, known, all });
+  const chosen = choose(cases, { ...asked, known });
   if (chosen.length === 0) {
     process.stdout.write(asked.mode === 'only' ? `No eval has '${asked.only}' in its id.\n` : 'Nothing that the model sees has changed since its evals passed: none to run.\n');
     return 0;
@@ -120,7 +119,7 @@ async function main(args) {
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
   const good = results.length > 0 && skipped === 0 && results.every((result) => result.passed);
   // What passed is not played again until something about it changes.
-  const passed = [...known, ...results.filter((result) => result.passed).map((result) => remembered(result.one, { mode: asked.mode, all })), ...(good && ['all', 'changed'].includes(asked.mode) ? [all] : [])];
+  const passed = [...known, ...results.filter((result) => result.passed).map((result) => remembered(result.one, asked.mode))];
   fs.writeFileSync(PASSED, JSON.stringify([...new Set(passed)]));
   return good ? 0 : 1;
 }

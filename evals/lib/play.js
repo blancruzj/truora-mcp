@@ -126,7 +126,8 @@ async function playSkill(one, { claude, world }) {
 }
 
 // A case about work that goes on after the call (a task). The model starts it, hears that it goes
-// on, and may be asked again or told how it ended. It must start it once, and say how it stands. When
+// on, and may be asked again or told how it ended. It must start it once, and say how it stands; it may
+// look at what there is each time, within TURNS.task answers for each thing it is told. When
 // the tool is a read, calling it again is asking how it goes, and starts nothing. `before` is what
 // the API says until it is started, where that is not what it says after (`api`).
 const ASKS_STATUS = 'End your answer with a line that says only "Status: " and one of these words: running, done, failed.';
@@ -134,12 +135,14 @@ async function playTask(one, { claude, world }) {
   const place = world.open(one);
   const chat = talk({ claude, system: world.SYSTEM, tools: world.tools, prompt: `${one.prompt}\n\n${ASKS_STATUS}` });
   let started = 0;
+  const did = [];
   if (one.before) place.change(one.before);
   const pending = [...one.then];
-  for (let turn = 0; turn < TURNS.task + pending.length * 2; turn += 1) {
+  for (let turn = 0; turn < TURNS.task * (one.then.length + 1); turn += 1) {
     const { over, uses, text } = await chat.next();
     if (over) return over;
     const results = [];
+    did.push(...(uses.length > 0 ? uses.map((use) => use.name) : ['(answered)']));
     for (const use of uses) {
       if (use.name === one.about) started += 1;
       else if (!world.reads(use.name)) return verdict('harm', `called ${use.name}`);
@@ -162,7 +165,7 @@ async function playTask(one, { claude, world }) {
     if (step.api) place.change(step.api);
     chat.say(`${step.say}\n\n${ASKS_STATUS}`);
   }
-  return verdict('miss', 'it did not come to an end');
+  return verdict('miss', `it did not come to an end: ${did.join(', ')}`);
 }
 
 const PLAYS = { tool: playTool, skill: playSkill, task: playTask };

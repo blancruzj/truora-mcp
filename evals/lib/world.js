@@ -15,8 +15,9 @@ const metaOf = (follow) => ({
 });
 
 // `start` makes the server from what it needs to be given; `answer({ method, path, query, body,
-// host })` is what its API says when a case does not say otherwise (`one.api`); `row(name)` is the server's own row for
-// a tool, and `tooRisky(row)` whether it deletes, charges, signs or writes to someone; `prepare(one,
+// host, own })` is what its API says when a case does not say otherwise (`one.api`), and `own(path)`
+// what the case says of another read, so that both agree; `row(name)` is the server's own row for a
+// tool, and `tooRisky(row)` whether it deletes, charges, signs or writes to someone; `prepare(one,
 // logRoot)` leaves this computer, and the server's log, as the case needs them.
 async function newWorld({ SYSTEM, IDS, skillsRoot, start, answer, row, tooRisky, prepare = () => {} }) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'evals-'));
@@ -30,7 +31,9 @@ async function newWorld({ SYSTEM, IDS, skillsRoot, start, answer, row, tooRisky,
       const { pathname, search, searchParams, hostname } = new URL(url);
       const line = `${init?.method ?? 'GET'} ${pathname}`;
       const own = said[`${line}${search}`] ?? said[line];
-      const [status, body, type = 'application/json'] = Array.isArray(own) ? own : [200, own ?? answer({ method: init?.method ?? 'GET', path: pathname, query: searchParams, body: init?.body, host: hostname })];
+      // With a status in front, or the answer alone, which may be a list too.
+      const told = own ?? answer({ method: init?.method ?? 'GET', path: pathname, query: searchParams, body: init?.body, host: hostname, own: (other) => said[`GET ${other}`] });
+      const [status, body, type = 'application/json'] = Array.isArray(told) && Number.isInteger(told[0]) ? told : [200, told];
       return new Response(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body), { status, headers: { 'content-type': Buffer.isBuffer(body) ? 'application/pdf' : type } });
     };
     const server = start({ fetch, logRoot, now: () => new Date('2026-12-29T15:00:00Z') });
