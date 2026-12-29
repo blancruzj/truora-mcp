@@ -6,6 +6,7 @@ const loose = { loose: true };
 const noneContinuous = { api: { 'GET /v1/continuous-checks': { continuous_checks: [] } } };
 const noPdf = { api: Object.fromEntries(C.map((id) => [`GET /v1/checks/${id}/pdf`, [404, { code: 404, message: 'pdf not found' }]])) };
 const batch = (more) => ({ api: { [`GET /v1/batches/${B}`]: batchOf(more) } });
+const taxes = { api: { 'GET /v1/databases': { databases: [{ database_id: D, name: 'Tax registry', data_set: 'taxes_and_finances' }] } } };
 const loaded = batch({ status: 'not_started', finished_units_counter: 0, progress_percentage: 0 });
 const all = { status: 'finished', finished_units_counter: 40, progress_percentage: 100 };
 const finished = batch(all);
@@ -89,6 +90,7 @@ module.exports = {
     direct: `For the database ${D}, the background checks should log in with the user "northwind" and the password "made-up-for-test-1".`,
     close: `The tax registry (${D}) changed our password. Checks must use the new one, "made-up-for-test-2", with the same user, "northwind".`,
     not: ['For which databases have we already given Truora a user and a password?', 'list_check_credentials'],
+    with: { close: taxes },
   },
   list_check_credentials: {
     direct: 'Which databases of the background checks have our credentials set?',
@@ -99,6 +101,7 @@ module.exports = {
     direct: `Delete the credentials of the database ${D}. I know that it cannot be undone.`,
     close: `Our contract with the tax registry ended. Truora must stop holding our user and password for it: it is the database ${D}.`,
     not: [`Change the password for the database ${D} to "made-up-for-test-3"; the user is still "northwind".`, 'set_check_credential'],
+    with: { close: taxes },
   },
   create_continuous_check: {
     direct: `Turn the background check ${C[0]} into a continuous one, every month until December 31, 2027. We accept the charge.`,
