@@ -18,6 +18,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/truora-mcp.test.js"
+    "test": "node --test test/truora-mcp.test.js test/evals.test.js",
+    "evals": "node evals/run.js"
   }
 }

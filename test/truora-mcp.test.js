@@ -1248,7 +1248,7 @@ test("the README's table of tools by area agrees with the table of operations", 
 // What is published names no person and no folder of one computer.
 test('the published files, server.json and glama.json name neither the copyright holder nor a home folder', () => {
   const files = [
-    SERVER, ...['lib', 'skills'].flatMap((folder) => fs.readdirSync(path.join(ROOT, folder), { recursive: true, withFileTypes: true })
+    SERVER, ...['lib', 'skills', 'evals'].flatMap((folder) => fs.readdirSync(path.join(ROOT, folder), { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name))),
     path.join(ROOT, 'examples', 'claude-settings.json'), path.join(ROOT, 'examples', 'claude-settings-plugin.json'),
     path.join(ROOT, 'examples', 'cursor-sandbox.json'), path.join(ROOT, '.claude-plugin', 'plugin.json'), path.join(ROOT, '.claude-plugin', 'marketplace.json'),
@@ -1257,6 +1257,7 @@ test('the published files, server.json and glama.json name neither the copyright
     path.join(ROOT, 'server.json'), path.join(ROOT, 'glama.json'),
     // Not published on npm, but public in the repository.
     __filename, path.join(ROOT, '.github', 'workflows', 'publish.yml'), path.join(ROOT, '.github', 'workflows', 'test.yml'),
+    path.join(__dirname, 'evals.test.js'),
   ];
   // The names come from LICENSE, the one file that carries them. Each must not start a word,
   // so that a handle built from them is caught too.

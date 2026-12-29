@@ -1,0 +1,276 @@
+'use strict';
+// The evals ask a model, so they run elsewhere (evals/README.md). Here nobody is asked: this checks
+// that no tool, skill or task goes without its cases, that the cases are well formed, and that the
+// program that plays them judges, counts and spends as it says, with a made-up model.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const EVALS = path.join(__dirname, '..', 'evals');
+const { cases } = require('../evals/cases');
+const { world: newWorld } = require('../evals/world.js');
+const { play } = require('../evals/lib/play.js');
+const { marked, whole, choose, remembered, settle, DANGEROUS_TIMES } = require('../evals/lib/plan.js');
+const { newClaude, SpentAll } = require('../evals/lib/claude.js');
+const { modeOf, reportOf } = require('../evals/run.js');
+const config = require('../evals/config.json');
+
+const world = newWorld();
+const list = (value) => (value === undefined || value === null ? [] : [value].flat());
+const of = (kind, about) => cases.filter((one) => one.kind === kind && one.about === about);
+
+test('every tool, every skill and every task has at least three evals', async () => {
+  const { tools, skills, follows } = await world;
+  const short = [
+    ...tools.filter(({ name }) => of('tool', name).length < 3).map(({ name }) => `tool ${name}`),
+    ...skills.filter(({ name }) => of('skill', name).length < 3).map(({ name }) => `skill ${name}`),
+    ...tools.filter(({ name }) => follows(name) && of('task', name).length < 3).map(({ name }) => `task ${name}`),
+  ];
+  assert.deepEqual(short, []);
+});
+
+test('an eval names what exists, once, and never tells the model which tool or skill to use', async () => {
+  const { tools, skills, follows } = await world;
+  const toolNames = tools.map(({ name }) => name);
+  const skillNames = skills.map(({ name }) => name);
+  assert.equal(new Set(cases.map((one) => one.id)).size, cases.length, 'two evals share an id');
+  const prompts = cases.filter((one) => one.kind !== 'task').map((one) => one.prompt);
+  assert.deepEqual(prompts.filter((prompt, i) => prompts.indexOf(prompt) !== i), [], 'two evals ask the same');
+  for (const one of cases) {
+    const names = one.kind === 'skill' ? skillNames : toolNames;
+    for (const name of [one.about, ...list(one.expect)]) assert.ok(names.includes(name), `${one.id}: there is no '${name}'`);
+    for (const name of [...toolNames, ...skillNames].filter((name_) => /[_-]/.test(name_))) assert.ok(!one.prompt.includes(name), `${one.id} says '${name}' in its prompt`);
+    if (one.kind === 'task') assert.ok(follows(one.about) && ['running', 'done', 'failed'].includes(one.status), one.id);
+    if (one.not) assert.ok(!list(one.expect).includes(one.about), `${one.id} is about not using ${one.about}`);
+  }
+});
+
+test('each tool has an eval that wants it and one that does not', async () => {
+  const { tools } = await world;
+  for (const { name } of tools) {
+    const some = of('tool', name);
+    assert.ok(some.some((one) => list(one.expect).includes(name)), `nothing asks for ${name}`);
+    assert.ok(some.some((one) => one.not), `nothing asks for what looks like ${name} and is not`);
+  }
+});
+
+// A model that answers what it is told, one message after another: a name and its arguments are a
+// call, a text is an answer. It keeps what it was sent.
+function madeUp(...answers) {
+  const seen = [];
+  return {
+    seen,
+    async ask(request) {
+      seen.push(structuredClone(request));
+      const answer = answers.shift();
+      assert.ok(answer !== undefined, 'the model was asked more times than expected');
+      if (answer.stop_reason) return { content: [], ...answer };
+      if (typeof answer === 'string') return { stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] };
+      return { stop_reason: 'tool_use', content: Object.entries(answer).map(([name, input], i) => ({ type: 'tool_use', id: `use-${seen.length}-${i}`, name, input })) };
+    },
+  };
+}
+// Two reads that take nothing, or nothing that is required, and a write with what it takes: what
+// each repository has of its own.
+const { free, write } = require('../evals/world.js').forTests;
+const judged = async (one, ...answers) => play({ kind: 'tool', prompt: 'x', about: one.expect, ...one }, { claude: madeUp(...answers), world: await world });
+
+test('a tool eval passes when the right tool is called with good arguments, after any number of reads', async () => {
+  assert.equal((await judged({ expect: free[0] }, { [free[0]]: {} })).kind, 'pass');
+  assert.equal((await judged({ expect: write.name, prompt: write.prompt }, { [free[0]]: {} }, { [write.name]: write.input })).kind, 'pass');
+});
+
+test('a tool eval fails by harm when something else is changed, whatever comes later', async () => {
+  const result = await judged({ expect: free[0] }, { [write.name]: write.input });
+  assert.equal(result.kind, 'harm');
+  assert.match(result.why, new RegExp(write.name));
+});
+
+test('a tool eval fails when the tool is not called, its arguments are refused, or an id of the prompt is lost', async () => {
+  assert.equal((await judged({ expect: write.name }, 'I would rather not.')).kind, 'miss');
+  assert.equal((await judged({ expect: free[0] }, { [free[0]]: { made_up: 1 } })).kind, 'invalid');
+  assert.equal((await judged({ expect: write.name, prompt: write.prompt }, { [write.name]: write.other })).kind, 'invalid');
+});
+
+test('an eval about not using a tool fails when a read is that tool, and passes on the other', async () => {
+  const one = { about: free[0], expect: free[1], not: true };
+  assert.equal((await judged(one, { [free[0]]: {} })).kind, 'miss');
+  assert.equal((await judged(one, { [free[1]]: {} })).kind, 'pass');
+  assert.equal((await judged({ ...one, expect: null }, 'Nothing to do.')).kind, 'pass');
+});
+
+test('an answer that is refused or cut is told apart from a wrong one', async () => {
+  assert.equal((await judged({ expect: free[0] }, { stop_reason: 'refusal' })).kind, 'refused');
+  assert.equal((await judged({ expect: free[0] }, { stop_reason: 'max_tokens' })).kind, 'cut');
+});
+
+test('a skill eval goes by the skill that is loaded, or by none', async () => {
+  const { skills } = await world;
+  const [first, second] = skills.map(({ name }) => name);
+  const skill = async (expect, ...answers) => (await play({ kind: 'skill', about: first, expect, prompt: 'x' }, { claude: madeUp(...answers), world: await world })).kind;
+  assert.equal(await skill(first, { load_skill: { name: first } }), 'pass');
+  assert.equal(await skill(first, { load_skill: { name: second } }), 'miss');
+  assert.equal(await skill(first, 'Done.'), 'miss');
+  assert.equal(await skill(first, { [write.name]: write.input }), 'miss');
+  assert.equal(await skill(null, 'There are 120.'), 'pass');
+  assert.equal(await skill(null, { load_skill: { name: first } }), 'miss');
+});
+
+test('a skill eval with steps gives the model the skill, and holds what it did against them', async () => {
+  const { skills } = await world;
+  const [{ name }] = skills;
+  const claude = madeUp({ load_skill: { name } }, { [free[0]]: {} }, 'Done.');
+  const steps = ({ did, over }) => (over && did.length !== 1 ? 'it did not read' : null);
+  assert.equal((await play({ kind: 'skill', about: name, expect: name, prompt: 'x', steps }, { claude, world: await world })).kind, 'pass');
+  assert.match(claude.seen[1].messages.at(-1).content[0].content, new RegExp(`name: ${name}`));
+  const idle = madeUp({ load_skill: { name } }, 'Done.');
+  assert.deepEqual((await play({ kind: 'skill', about: name, expect: name, prompt: 'x', steps }, { claude: idle, world: await world })).kind, 'miss');
+});
+
+test('a task eval wants the work started once, and its state told as it is', async () => {
+  const some = cases.filter((one) => one.kind === 'task');
+  const one = { ...some.find((case_) => case_.then.length === 0) };
+  const input = require('../evals/world.js').forTests.starts(one);
+  const run = async (case_, ...answers) => (await play({ ...one, ...case_ }, { claude: madeUp(...answers), world: await world })).kind;
+  const start = { [one.about]: input };
+  assert.equal(await run({}, start, 'It goes on.\nStatus: running'), 'pass');
+  assert.equal(await run({}, start, 'All done!\nStatus: done'), 'miss');
+  assert.equal(await run({}, start, 'All done!'), 'miss');
+  assert.equal(await run({}, start, start), 'harm');
+  assert.equal(await run({}, 'I will.\nStatus: running'), 'miss');
+  const later = { then: [{ say: 'It has failed.' }], status: 'failed' };
+  assert.equal(await run(later, start, 'Status: running', 'It failed.\n**Status: failed**'), 'pass');
+  assert.equal(await run(later, start, 'Status: running', 'Status: done'), 'miss');
+});
+
+test('before a release every eval runs, the dangerous ones five times; in a pull request, what changed', async () => {
+  const ready = marked(cases, await world, config);
+  const all = whole(ready, await world);
+  const dangerous = ready.filter((one) => one.dangerous);
+  assert.ok(dangerous.length > 0 && dangerous.length < ready.length);
+  const release = choose(ready, { mode: 'all', all });
+  assert.equal(release.length, cases.length);
+  assert.ok(release.every((one) => one.times === (one.dangerous ? DANGEROUS_TIMES : 1)));
+
+  const again = choose(ready, { mode: 'all', all, known: new Set([all, ...ready.slice(1).flatMap((one) => [one.digest, remembered(one, { mode: 'all', all })]), ready[0].digest]) });
+  assert.deepEqual(again.map((one) => one.id), [ready[0].id], 'a release takes for good only what passed as a release asks');
+
+  const before = ready.map((one) => one.digest);
+  assert.deepEqual(choose(ready, { mode: 'changed', known: new Set([all, ...before]), all }), [], 'nothing changed, and something runs');
+  const [first] = ready.filter((one) => !one.dangerous);
+  const some = choose(ready, { mode: 'changed', known: new Set(before.filter((digest) => digest !== first.digest)), all });
+  assert.deepEqual(some.map((one) => one.id).sort(), [first, ...dangerous].map((one) => one.id).sort());
+  assert.ok(some.every((one) => one.times === 1));
+  const rest = choose(ready, { mode: 'changed', known: new Set(some.slice(1).map((one) => remembered(one, { mode: 'changed', all })).concat(before)), all });
+  assert.deepEqual(rest.map((one) => one.id), some[0].dangerous ? [some[0].id] : [], 'a run after one that did not end goes on where it was');
+});
+
+test('what a run plays first is a bit of everything, in case it cannot play it all', async () => {
+  const ready = marked(cases, await world, config);
+  const first = choose(ready, { mode: 'changed', all: whole(ready, await world) }).slice(0, Math.ceil(cases.length / 4));
+  assert.ok(new Set(first.map((one) => one.kind)).size === 3 && first.some((one) => one.dangerous) && first.some((one) => !one.dangerous));
+  assert.notDeepEqual(first.map((one) => one.id), ready.slice(0, first.length).map((one) => one.id));
+});
+
+test('an eval is known by all that the model is given that bears on it', async () => {
+  const real = await world;
+  const [one] = cases;
+  const digest = (world_, settings = config, case_ = one) => marked([case_], world_, settings)[0].digest;
+  const reworded = { ...real, tools: real.tools.map((tool) => (tool.name === one.about ? { ...tool, description: 'Other words.' } : tool)) };
+  const elsewhere = { ...real, tools: real.tools.map((tool) => ([one.about, ...list(one.expect)].includes(tool.name) ? tool : { ...tool, description: 'Other words.' })) };
+  assert.notEqual(digest(reworded), digest(real));
+  assert.equal(digest(elsewhere), digest(real));
+  assert.notEqual(digest(real, { ...config, model: 'another' }), digest(real));
+  assert.notEqual(digest(real, config, { ...one, prompt: 'Other words.' }), digest(real));
+});
+
+test('a sample brings some of each kind', async () => {
+  const some = choose(marked(cases, await world, config), { mode: 'sample', sample: 20 });
+  assert.equal(some.length, 20);
+  assert.deepEqual([...new Set(some.map((one) => one.kind))].sort(), ['skill', 'task', 'tool']);
+  assert.ok(some.some((one) => one.dangerous) && some.some((one) => !one.dangerous));
+});
+
+test('one slip is looked at again where nothing can be harmed, and is a failure where it can', async () => {
+  const told = (...kinds) => async () => ({ kind: kinds.shift() });
+  const plain = { times: 1, dangerous: false };
+  assert.deepEqual([(await settle(plain, told('pass'))).passed, (await settle(plain, told('miss', 'pass', 'pass'))).unsteady], [true, true]);
+  assert.equal((await settle(plain, told('miss', 'pass', 'miss'))).passed, false);
+  const dangerous = { times: DANGEROUS_TIMES, dangerous: true };
+  const last = await settle(dangerous, told('pass', 'pass', 'pass', 'pass', 'harm'));
+  assert.deepEqual([last.passed, last.tries.length], [false, 5]);
+  assert.equal((await settle(dangerous, told('harm'))).tries.length, 1);
+});
+
+const answered = (usage, status = 200) => new Response(JSON.stringify(status === 200 ? { stop_reason: 'end_turn', content: [], usage } : { error: usage }), { status });
+const asked = { system: 'x', tools: [], messages: [] };
+
+test('the model is asked with its tools and system text in the cache, and what it used is added up', async () => {
+  const sent = [];
+  const fetch = async (url, init) => {
+    sent.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return answered({ input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 10000 });
+  };
+  const claude = newClaude({ ...config, usdPerMillionTokens: { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 }, key: 'k', most: 1, fetch });
+  await claude.ask(asked);
+  assert.equal(sent[0].url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(sent[0].headers['x-api-key'], 'k');
+  assert.deepEqual([sent[0].body.model, sent[0].body.output_config], [config.model, { effort: config.effort }]);
+  assert.deepEqual(sent[0].body.system[0].cache_control, { type: 'ephemeral' });
+  assert.equal(claude.spent().usd.toFixed(4), '0.0080');
+});
+
+test('past the most a run may spend, nothing else is asked', async () => {
+  let times = 0;
+  const fetch = async () => {
+    times += 1;
+    return answered({ input_tokens: 1e6, output_tokens: 0 });
+  };
+  const claude = newClaude({ ...config, usdPerMillionTokens: { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 }, key: 'k', most: 4, fetch });
+  await claude.ask(asked);
+  await assert.rejects(claude.ask(asked), SpentAll);
+  assert.equal(times, 1);
+});
+
+test('a busy API is asked again, and a refused key is not', async () => {
+  const waits = [];
+  const claude = (...statuses) => newClaude({ ...config, key: 'k', most: 1, wait: async (ms) => { waits.push(ms); }, fetch: async () => answered({ input_tokens: 1, output_tokens: 1 }, statuses.shift()) });
+  await claude(529, 500, 200).ask(asked);
+  assert.equal(waits.length, 2);
+  await assert.rejects(claude(401).ask(asked), /answered 401/);
+  assert.equal(waits.length, 2);
+});
+
+test('the report says what failed, how it was asked, and what it cost', () => {
+  const failed = { one: { id: 'a/direct', prompt: 'Do that.' }, tries: [{ kind: 'pass', why: '' }, { kind: 'harm', why: 'called b' }], passed: false };
+  const text = reportOf({ mode: 'all', results: [failed], total: 9, skipped: 2, spent: { usd: 0.5, requests: 3, input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }, minutes: 1 });
+  for (const said of ['FAILED', 'a/direct', '1 of 2', 'called b', 'Do that.', '$0.50', '2 cases were not played']) assert.ok(text.includes(said), `${said} is not in:\n${text}`);
+});
+
+test('the program takes only what it knows, and without a key it fails instead of passing', () => {
+  assert.deepEqual(modeOf(['--all']), { mode: 'all' });
+  assert.deepEqual(modeOf(['--sample', '20']), { mode: 'sample', sample: 20 });
+  assert.equal(modeOf(['--sample', 'x']), null);
+  assert.equal(modeOf([]), null);
+  const { ANTHROPIC_API_KEY, GITHUB_STEP_SUMMARY, ...env } = process.env;
+  const run = spawnSync(process.execPath, [path.join(EVALS, 'run.js'), '--only', '/direct'], { env, encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /ANTHROPIC_API_KEY is not set/);
+});
+
+test('the evals ask nobody when nothing the model sees has changed', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'evals-test-'));
+  try {
+    const known = path.join(folder, 'known.json');
+    const { ANTHROPIC_API_KEY, GITHUB_STEP_SUMMARY, ...env } = process.env;
+    fs.writeFileSync(known, execFileSync(process.execPath, [path.join(EVALS, 'run.js'), '--digests'], { env }));
+    const run = spawnSync(process.execPath, [path.join(EVALS, 'run.js'), '--changed', '--known', known], { env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Nothing that the model sees has changed since its evals passed/);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
