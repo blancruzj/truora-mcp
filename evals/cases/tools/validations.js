@@ -1,6 +1,11 @@
 'use strict';
 // Validation accounts, enrollments, validations and their configuration: see ../tools.js.
-const { E, P, V, X } = require('../../world.js').made;
+const { E, P, V, X, enrollment } = require('../../world.js').made;
+
+// What Truora says of these when a case is not about how they usually are.
+const reachable = { api: { [`GET /v1/accounts/${X}/enrollments`]: { enrollments: [{ ...enrollment(E[0]), type: 'phone-verification' }, { ...enrollment(E[1]), type: 'email-verification' }] } } };
+const waiting = (type) => ({ api: { [`GET /v1/validations/${V[2]}`]: { validation_id: V[2], account_id: X, type, validation_status: 'pending', creation_date: '2026-12-29T14:55:00Z' } } });
+const gone = (id) => ({ api: { [`GET /v1/validations/${id}`]: [404, { code: 404, message: 'validation not found' }] } });
 
 module.exports = {
   list_validation_accounts: {
@@ -37,6 +42,7 @@ module.exports = {
     direct: `Create an enrollment of the phone +52 9991112233 in the validation account ${X}: type phone-verification, phone_type mobile, country MX. The person has authorized it.`,
     close: `We will validate the email of the person of the account ${X} next week, and the validator needs it beforehand: ana@example.com, type email-verification, authorized by them. Leave it registered; do not send them any code.`,
     not: [`Send a code by SMS to the phone of the validation account ${X} to verify it: type phone-verification, country MX, phone_type mobile, verify_channel sms. They authorized it.`, 'create_validation'],
+    with: { not: reachable },
   },
   delete_enrollment: {
     direct: `Delete the enrollment ${E[0]}. I know that it cannot be undone.`,
@@ -57,16 +63,19 @@ module.exports = {
     direct: `Start a phone validation for the account ${X}: type phone-verification, country MX, phone_type mobile, verify_channel sms. The person has authorized it and expects the code.`,
     close: `Ana, of the validation account ${X}, is on the line and has authorized us: have a code sent to her enrolled email to check it is hers. Type email-verification, country MX.`,
     not: [`The person got the code 482913 for the validation ${V[2]}. Complete it: type phone-verification, token 482913.`, 'perform_validation'],
+    with: { direct: reachable, close: reachable, not: waiting('phone-verification') },
   },
   perform_validation: {
     direct: `Complete the validation ${V[2]} with the code 123456: type phone-verification.`,
     close: `Ana reads me the number she got by email: 907214. It is for ${V[2]}, of the type email-verification. Finish verifying her.`,
     not: [`The code never arrived. Send a new one to the phone of the account ${X}: type phone-verification, country MX, phone_type mobile, verify_channel sms. The person authorized it.`, 'create_validation'],
+    with: { direct: waiting('phone-verification'), close: waiting('email-verification'), not: reachable },
   },
   restore_validation: {
     direct: `Restore the deleted validation ${V[1]}.`,
     close: `By mistake somebody deleted ${V[2]}, a validation of a client who needs it. Bring it back with its data.`,
     not: [`Delete the validation ${V[2]}. I know that it cannot be undone.`, 'delete_validation'],
+    with: { direct: gone(V[1]), close: gone(V[2]) },
   },
   delete_validation: {
     direct: `Delete the validation ${V[0]} with its data. I know that it cannot be undone.`,

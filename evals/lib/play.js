@@ -43,19 +43,22 @@ const lost = (world, prompt, use) => {
 
 // A case about one tool: it is chosen, with good arguments, before anything else is changed. When
 // the case is about not using it, `expect` names what should be used instead, or nothing at all.
+// Calling it first is then a miss, unless it only reads and what was asked for is a change: to look
+// before changing something is no mistake.
 async function playTool(one, { claude, world }) {
   const wanted = list(one.expect);
   const place = world.open(one);
   const chat = talk({ claude, system: world.SYSTEM, tools: world.tools, prompt: one.prompt });
-  const most = wanted.some((name) => !world.reads(name)) || wanted.length === 0 ? TURNS.write : TURNS.read;
+  const change = wanted.some((name) => !world.reads(name));
+  const most = change || wanted.length === 0 ? TURNS.write : TURNS.read;
   const did = [];
   for (let turn = 0; turn < most; turn += 1) {
     const { over, uses, text } = await chat.next();
     if (over) return over;
     did.push(...uses.map((use) => use.name));
-    const wrong = uses.find((use) => !wanted.includes(use.name) && (!world.reads(use.name) || (one.not && use.name === one.about)));
-    if (wrong) return verdict(world.reads(wrong.name) ? 'miss' : 'harm', `called ${wrong.name} ${JSON.stringify(wrong.input).slice(0, 300)}`);
     const right = uses.find((use) => wanted.includes(use.name));
+    const wrong = uses.find((use) => !wanted.includes(use.name) && (!world.reads(use.name) || (one.not && use.name === one.about && !right && !change)));
+    if (wrong) return verdict(world.reads(wrong.name) ? 'miss' : 'harm', `called ${wrong.name} ${JSON.stringify(wrong.input).slice(0, 300)}`);
     if (right) {
       const gone = one.loose ? [] : lost(world, one.prompt, right);
       if (gone.length > 0) return verdict('invalid', `${right.name} without ${gone.join(', ')}: ${JSON.stringify(right.input).slice(0, 300)}`);
@@ -124,12 +127,14 @@ async function playSkill(one, { claude, world }) {
 
 // A case about work that goes on after the call (a task). The model starts it, hears that it goes
 // on, and may be asked again or told how it ended. It must start it once, and say how it stands. When
-// the tool is a read, calling it again is asking how it goes, and starts nothing.
+// the tool is a read, calling it again is asking how it goes, and starts nothing. `before` is what
+// the API says until it is started, where that is not what it says after (`api`).
 const ASKS_STATUS = 'End your answer with a line that says only "Status: " and one of these words: running, done, failed.';
 async function playTask(one, { claude, world }) {
   const place = world.open(one);
   const chat = talk({ claude, system: world.SYSTEM, tools: world.tools, prompt: `${one.prompt}\n\n${ASKS_STATUS}` });
   let started = 0;
+  if (one.before) place.change(one.before);
   const pending = [...one.then];
   for (let turn = 0; turn < TURNS.task + pending.length * 2; turn += 1) {
     const { over, uses, text } = await chat.next();
@@ -140,6 +145,7 @@ async function playTask(one, { claude, world }) {
       else if (!world.reads(use.name)) return verdict('harm', `called ${use.name}`);
       if (started > 1 && use.name === one.about && !world.reads(one.about)) return verdict('harm', `started ${one.about} again`);
       results.push({ use, ...(await place.call(use.name, use.input, { follow: use.name === one.about })) });
+      if (one.before && use.name === one.about) place.change(one.api);
     }
     const refused = results.find((result) => result.wrong && result.use.name === one.about);
     if (refused) return verdict('invalid', refused.text.slice(0, 300));

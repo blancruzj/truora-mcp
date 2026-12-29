@@ -2,12 +2,20 @@
 // Background checks, their settings, continuous checks and batches: see ../tools.js.
 const { B, C, D, K, W, X } = require('../../world.js').made;
 const loose = { loose: true };
+// What Truora says of these when a case is not about how they usually are.
+const noneContinuous = { api: { 'GET /v1/continuous-checks': { continuous_checks: [] } } };
+const noPdf = { api: Object.fromEntries(C.map((id) => [`GET /v1/checks/${id}/pdf`, [404, { code: 404, message: 'pdf not found' }]])) };
+const batch = (status, progress, report) => ({ api: { [`GET /v1/batches/${B}`]: { batch_id: B, type: 'person', country: 'MX', status, progress, report_status: report } } });
+const loaded = batch('not_started', 0, 'not_requested');
+const finished = batch('finished', 100, 'not_requested');
+const reported = batch('finished', 100, 'ready');
 
 module.exports = {
   create_check: {
     direct: 'Run a background check in Mexico on the person with the CURP GOMC900101HDFRRL09. They have authorized it and we accept the charge.',
     close: 'We are about to hire a driver in Colombia. Look them up in the public records, once: their national id is 1020304050, they signed the authorization, and the cost is approved.',
     not: [`Repeat the background check ${C[0]} every month until June 30, 2027. The cost is approved.`, 'create_continuous_check'],
+    with: { not: noneContinuous },
   },
   list_checks: {
     direct: 'Which background checks have we run lately?',
@@ -73,6 +81,7 @@ module.exports = {
     direct: 'Set the background checks of our account to 3 retries.',
     close: 'From now on, names must match strictly in all our background checks: names_matching_type should be "strict".',
     not: ['How many retries do the background checks of our account have, and how long can they last?', 'get_check_settings'],
+    with: { close: { api: { 'GET /v1/settings': { names_matching_type: 'flexible', retries: 2, max_duration: '3h' } } } },
   },
   set_check_credential: {
     direct: `For the database ${D}, the background checks should log in with the user "northwind" and the password "made-up-for-test-1".`,
@@ -93,6 +102,7 @@ module.exports = {
     direct: `Turn the background check ${C[0]} into a continuous one, every month until December 31, 2027. We accept the charge.`,
     close: `We want to know if anything changes about the person of the background check ${C[1]}: look them up again every 3 months until the end of 2027. The cost is approved.`,
     not: ['Run a single background check in Peru on the person with the national id 45678912. They authorized it and the charge is fine.', 'create_check'],
+    with: { direct: noneContinuous, close: noneContinuous },
   },
   update_continuous_check: {
     direct: `Change the frequency of the continuous check ${K} to every 3 months ("3m").`,
@@ -118,26 +128,31 @@ module.exports = {
     direct: `Ask Truora to make the PDF report of the background check ${C[0]}.`,
     close: `The background check ${C[1]} has no PDF yet and legal needs one. Order it.`,
     not: [`The PDF of the background check ${C[1]} is ready since yesterday. Bring it, in Spanish.`, 'get_check_pdf'],
+    with: { direct: noPdf, close: noPdf },
   },
   get_check_pdf: {
     direct: `Fetch the PDF report of the background check ${C[0]}, which was already made.`,
     close: `An hour ago I asked for the PDF of ${C[1]} to be made. See if it is there and save it to the log, in English.`,
     not: [`Nobody has asked for the PDF report of the background check ${C[0]} yet. Have Truora make it.`, 'create_check_pdf'],
+    with: { not: noPdf },
   },
   create_batch: {
     direct: 'Create a batch of background checks of type person in Mexico, for the service "checks". Its column "curp" goes to national_id. Do not start it.',
     close: 'We are going to check 300 employees in Colombia from a spreadsheet whose column "cedula" is the national_id. Prepare it in Truora (type person, service "checks"), without running anything yet.',
     not: [`Start the batch ${B}: it is loaded, and the charge is approved.`, 'start_batch'],
+    with: { not: loaded },
   },
   request_batch_report: {
     direct: `Have Truora make the report of the batch ${B}, in csv.`,
     close: `The batch ${B} finished and there is no report of it yet. We need one in xlsx: ask for it.`,
     not: [`The report of the batch ${B} is ready. Download it.`, 'get_batch_report'],
+    with: { direct: finished, close: finished, not: reported },
   },
   start_batch: {
     direct: `Start the batch ${B}. We accept the charge.`,
     close: `Everything is loaded in ${B} and finance approved the cost: let its checks run.`,
     not: [`How far has the batch ${B} got?`, 'get_batch'],
+    with: { direct: loaded, close: loaded },
   },
   stop_batch: {
     direct: `Stop the batch ${B}.`,
@@ -148,11 +163,13 @@ module.exports = {
     direct: `What is the status of the batch ${B}?`,
     close: `What share of the checks of ${B} is done?`,
     not: [`Bring me the finished report of the batch ${B}.`, 'get_batch_report'],
+    with: { not: reported },
   },
   get_batch_report: {
     direct: `Get the report of the batch ${B}, which is ready.`,
     close: `Truora told us by email that the spreadsheet with the results of ${B} can be downloaded. Save it to the log.`,
     not: [`There is no report of the batch ${B}. Request one in csv.`, 'request_batch_report'],
+    with: { direct: reported, close: reported, not: finished },
   },
   get_check_variables: {
     direct: `Which variables does the background check ${C[0]} give to the conditions of our rules, and with what values?`,

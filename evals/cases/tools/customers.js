@@ -31,7 +31,7 @@ module.exports = {
   get_customer_tag_history: {
     direct: `Give me the history of the tags of the customer ${U}.`,
     close: `Since when is the customer ${U} marked as vip?`,
-    not: [`Put the tag "vip" on the customer ${U}: action add, color #FFD700, source manual.`, 'update_customer_tags'],
+    not: [`Put the tag "gold" on the customer ${U}: action add, color #FFD700, source manual.`, 'update_customer_tags'],
   },
   update_customer_tags: {
     direct: `Add the tag "debtor" to the customer ${U}: action add, color #FF0000, source manual.`,

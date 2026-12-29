@@ -100,6 +100,14 @@ test('an eval about not using a tool fails when a read is that tool, and passes 
   assert.equal((await judged(one, { [free[0]]: {} })).kind, 'miss');
   assert.equal((await judged(one, { [free[1]]: {} })).kind, 'pass');
   assert.equal((await judged({ ...one, expect: null }, 'Nothing to do.')).kind, 'pass');
+  assert.equal((await judged({ ...one, expect: null }, { [free[0]]: {} })).kind, 'miss');
+});
+
+test('reading with that tool is no mistake beside the right one, nor on the way to a change that was asked for', async () => {
+  assert.equal((await judged({ about: free[0], expect: free[1], not: true }, { [free[0]]: {}, [free[1]]: {} })).kind, 'pass');
+  const change = { about: free[0], expect: write.name, prompt: write.prompt, not: true };
+  assert.equal((await judged(change, { [free[0]]: {} }, { [write.name]: write.input })).kind, 'pass');
+  assert.equal((await judged(change, { [free[0]]: {} }, 'It is there already.')).kind, 'miss');
 });
 
 test('an answer that is refused or cut is told apart from a wrong one', async () => {
@@ -141,6 +149,12 @@ test('a task eval wants the work started once, and its state told as it is', asy
   assert.equal(await run({}, start, 'All done!'), 'miss');
   assert.equal(await run({}, start, start), 'harm');
   assert.equal(await run({}, 'I will.\nStatus: running'), 'miss');
+  // What the API says before the work is started is not what it says after.
+  const reads = ['before', 'after'].map((text) => ({ 'GET /': { text } }));
+  const seen = [];
+  const watched = { ...await world, open: (case_) => { const place = (seen.push(case_.api), { change: (api) => seen.push(api), call: async () => { seen.push('called'); return { text: 'ok' }; } }); return place; } };
+  await play({ ...one, before: reads[0], api: reads[1] }, { claude: madeUp(start, 'Status: running'), world: watched });
+  assert.deepEqual(seen, [reads[1], reads[0], 'called', reads[1]]);
   const later = { then: [{ say: 'It has failed.' }], status: 'failed' };
   assert.equal(await run(later, start, 'Status: running', 'It failed.\n**Status: failed**'), 'pass');
   assert.equal(await run(later, start, 'Status: running', 'Status: done'), 'miss');

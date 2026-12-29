@@ -4,6 +4,11 @@ const { F, G, H, I, L, N, O, Q } = require('../../world.js').made;
 const LINE = '5219990001111';
 const WABA = '104857600000001';
 
+// What Truora says of these when a case is not about how they usually are.
+const noWaba = { api: { 'GET /v1/whatsapp/wabas': { wabas: [] } } };
+const notSent = { api: { [`GET /v1/whatsapp/campaigns/${G}`]: { campaign_id: G, name: 'January', status: 'draft', sent: 0, total: 200 } } };
+const inQueue = { api: { [`GET /v1/engagement/chat/${H}`]: { chat_id: H, owner: '', status: 'queued', tags: [] }, 'GET /v1/engagement/chat/search': { chats: [{ chat_id: H, owner: '', status: 'queued', tags: [] }] } } };
+
 module.exports = {
   list_wabas: {
     direct: 'Which WhatsApp Business Accounts are linked to our Truora account?',
@@ -14,6 +19,7 @@ module.exports = {
     direct: `Subscribe the WhatsApp Business Account ${WABA} to Truora (its field is waba_id).`,
     close: `Meta has given us a new WhatsApp Business Account, waba_id ${WABA}. Truora does not hear from it yet: connect it.`,
     not: ['Which WhatsApp Business Accounts does Truora already have from us?', 'list_wabas'],
+    with: { direct: noWaba, close: noWaba },
   },
   list_waba_lines: {
     direct: 'List the WhatsApp lines of our account.',
@@ -95,11 +101,13 @@ module.exports = {
     direct: `How is the WhatsApp campaign ${G} going?`,
     close: `How many messages of ${G}, our January campaign, are still to be sent?`,
     not: [`Is everything right in the campaign ${G} to be sent? Have Truora validate it, without sending it.`, 'validate_whatsapp_campaign'],
+    with: { not: notSent },
   },
   validate_whatsapp_campaign: {
     direct: `Validate the WhatsApp campaign ${G}.`,
     close: `Before anybody presses send on the campaign ${G}, have Truora go over it for mistakes.`,
     not: [`What is the status of the campaign ${G}, and its counts?`, 'get_whatsapp_campaign'],
+    with: { direct: notSent, close: notSent },
   },
   cancel_whatsapp_campaign: {
     direct: `Cancel the WhatsApp campaign ${G}. I know that it cannot be undone.`,
@@ -110,6 +118,7 @@ module.exports = {
     direct: `End the WhatsApp session of +52 9991112233 with the line ${LINE}. The fields are phone_number and waba_phone_number.`,
     close: `A client, +52 9991112233, is caught in a loop with our bot on ${LINE}. Close their session (phone_number, waba_phone_number) so that they can begin again.`,
     not: [`Take the chat ${H} out of the queue and give it to the agent carla@example.com (assignment_type "agent", target her email).`, 'force_chat_dequeue'],
+    with: { not: inQueue },
   },
   list_engagement_channels: {
     direct: 'Which engagement channels does our account have?',
@@ -150,6 +159,7 @@ module.exports = {
     direct: `Take the chat ${H} out of the queue and assign it to the agent bruno@example.com: assignment_type "agent", target "bruno@example.com".`,
     close: `The client of ${H} has been in the assignment queue for an hour and nobody gets to them. Make them skip it, straight to the group support (assignment_type "group", target "support").`,
     not: [`The chat ${H} is already with Bruno. Pass it to carla@example.com.`, 'update_chat_owner'],
+    with: { direct: inQueue, close: inQueue },
   },
   list_chat_exports: {
     direct: 'Which exports of chats have been asked for, and are they ready?',
@@ -174,7 +184,7 @@ module.exports = {
   update_agent_capacities: {
     direct: 'Set the capacity of the agents bruno@example.com and carla@example.com to 5 chats: update_type "agent".',
     close: 'The group support is swamped. No one in it should have more than 4 conversations at once: update_type "group", target "support".',
-    not: ['Put bruno@example.com as online.', 'update_agent_status'],
+    not: ['Put carla@example.com as online.', 'update_agent_status'],
   },
   get_agent_group_counters: {
     direct: 'How many chats does each group of agents have now?',

@@ -67,6 +67,7 @@ module.exports = {
     direct: `Create a test case for the flow ${F[0]} called "Expired id", with the description "The document has expired". Its step document_validation_step takes the input document_type with the value national-id.`,
     close: `We want to try the flow ${F[1]} without a person each time we change it. Save the inputs to use as "Good phone": in phone_verification_step, the input phone_type has the value mobile. There is no test case yet.`,
     not: [`Rename the test case ${T} of the flow ${F[0]} to "Everything is fine".`, 'update_flow_test_case'],
+    with: { close: { api: { [`GET /v1/flow-test-cases/${F[1]}`]: { test_cases: [] } } } },
   },
   update_flow_test_case: {
     direct: `Change the description of the test case ${T}, in the flow ${F[0]}, to "The person has a passport".`,

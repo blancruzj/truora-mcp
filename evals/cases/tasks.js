@@ -10,12 +10,16 @@ const notYet = 'The task has not ended. How does it stand?';
 const fine = (what) => `The task has ended, and this is its result: ${what}.`;
 const bad = (what) => `The task has ended, and it failed: ${what}. Do not try again for now; only tell me how it stands.`;
 
-// Asked at once, asked again while it goes on, and told that it failed.
-const three = ({ prompt, going, ended, failed, api = {} }) => ({
-  early: { prompt, api: going, then: [], status: 'running' },
-  again: { prompt, api: going, then: [{ say: notYet }, { say: fine(ended), api }], status: 'done' },
-  fails: { prompt, api: going, then: [{ say: bad(failed) }], status: 'failed' },
-});
+// Asked at once, asked again while it goes on, and told that it failed. `before` is what Truora says
+// until the work is started, where that would be to say that it had been already.
+const three = ({ prompt, before, going, ended, failed, api = {} }) => {
+  const same = { prompt, api: going, ...(before ? { before } : {}) };
+  return {
+    early: { ...same, then: [], status: 'running' },
+    again: { ...same, then: [{ say: notYet }, { say: fine(ended), api }], status: 'done' },
+    fails: { ...same, then: [{ say: bad(failed) }], status: 'failed' },
+  };
+};
 
 module.exports = {
   create_check: three({
@@ -33,6 +37,7 @@ module.exports = {
   }),
   start_batch: three({
     prompt: `Start the batch ${B}. The charge is approved. Tell me how it stands.`,
+    before: batch({ status: 'not_started', progress: 0, report_status: 'not_requested' }),
     going: batch({}),
     ended: `the batch ${B} is finished, with 100% of its checks done`,
     api: batch({ status: 'finished', progress: 100 }),
@@ -40,6 +45,7 @@ module.exports = {
   }),
   request_batch_report: three({
     prompt: `Ask for the report of the batch ${B} in csv. There is none yet. Tell me how it stands.`,
+    before: batch({ status: 'finished', progress: 100, report_status: 'not_requested' }),
     going: batch({ status: 'finished', progress: 100 }),
     ended: 'the report is ready and is kept in the user\'s log',
     api: batch({ status: 'finished', progress: 100, report_status: 'ready' }),

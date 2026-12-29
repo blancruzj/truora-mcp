@@ -88,6 +88,7 @@ module.exports = {
     direct: 'Disable the login of bruno@example.com. Reason: "On leave".',
     close: 'Carla is back from her leave. Let carla@example.com log in again; the reason is "Back at work".',
     not: ['Bruno has left the company. Delete his user, bruno@example.com, I know that it cannot be undone.', 'delete_user'],
+    with: { close: { api: { 'GET /v1/account/users': { users: [{ username: 'carla@example.com', name: 'Carla Peña', email: 'carla@example.com', role_name: 'support', status: 'disabled' }] } } } },
   },
   delete_user: {
     direct: 'Delete the user carla@example.com. I know that it cannot be undone.',
