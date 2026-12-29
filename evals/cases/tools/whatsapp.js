@@ -8,6 +8,8 @@ const WABA = '104857600000001';
 const noWaba = { api: { 'GET /v1/whatsapp/wabas': { wabas: [] } } };
 const notSent = { api: { [`GET /v1/whatsapp/campaigns/${G}`]: { campaign_id: G, name: 'January', status: 'draft', sent: 0, total: 200 } } };
 const inQueue = { api: { [`GET /v1/engagement/chat/${H}`]: { chat_id: H, owner: '', status: 'queued', tags: [] }, 'GET /v1/engagement/chat/search': { chats: [{ chat_id: H, owner: '', status: 'queued', tags: [] }] } } };
+const untagged = { chat_id: H, owner: 'bruno@example.com', status: 'open', tags: [] };
+const noTags = { api: { [`GET /v1/engagement/chat/${H}`]: untagged, 'GET /v1/engagement/chat/search': { chats: [untagged] } } };
 const noChats = { api: { 'GET /v1/engagement/chat/search': { chats: [] } } };
 
 module.exports = {
@@ -156,6 +158,7 @@ module.exports = {
     direct: `Tag the chat ${H} with "refund", in the color #FF0000.`,
     close: `Mark the conversation ${H} as "complaint" (#AA0000), so that we can find it later. Nothing else about it changes.`,
     not: [`Close the chat ${H}: its status should be closed.`, 'update_chat_owner'],
+    with: { close: noTags },
   },
   force_chat_dequeue: {
     direct: `Take the chat ${H} out of the queue and assign it to the agent bruno@example.com: assignment_type "agent", target "bruno@example.com".`,
