@@ -2058,7 +2058,7 @@ test('a skill names only tools this server has, and links only to files it bring
 for (const [name, ...must] of [
   ['manage-webhooks', /`list_rules`[\s\S]*`list_rule_actions`/, 'one environment', 'without a `condition`', /disabled[\s\S]*Deploy the receiver[\s\S]*enabled/, 'the rest of `config`',
     '`signing_key`', "stays in the user's log", 'never', '500', 'once more', '`config.signing_key` comes as `[hidden]` too: leave it out'],
-  ['erase-person-data', '`list_permissions` with `list: "user"`', '`list_processes`', '`list_checks`', '`list_account_validations`', '`list_account_enrollments`', 'only this person',
+  ['erase-person-data', '`list_permissions` with `list: "user"`', '`list_processes`', '`list_checks`', '`list_account_validations`', '`list_account_enrollments`', 'only this person', /comes as `\[curp\]` or `\[rfc\]`[^\n]*ask the user for it/,
     /before you delete[\s\S]*`repeat_write`/, 'by its id', 'search', 'cannot be deleted', 'no tool that deletes the account', 'Truora', '30 days'],
 ]) {
   test(`the skill ${name} keeps what it is for`, () => {

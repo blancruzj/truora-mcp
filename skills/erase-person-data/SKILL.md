@@ -15,7 +15,7 @@ Nothing here can be undone, and it is the real account. Find everything, show it
 
 Ask for what identifies the person: document number, phone, full name, and any process or account id they have. Then go through every page of each list, not only the first:
 
-1. **Processes.** `list_processes` with `search`, once with each thing you know: it finds part of a document number, a phone or a name. Note the `account_id` of each process.
+1. **Processes.** `list_processes` with `search`, once with each thing you know: it finds part of a document number, a phone or a name. Note the `account_id` of each process. When it comes as `[curp]` or `[rfc]`, the account is named after an id that is not shown to you: ask the user for it, since step 3 of this list needs it whole.
 2. **Checks.** `list_checks` has no search: go through its pages and read the ones that may be of this person with `get_check`. Look in `list_continuous_checks` too: one that goes on makes new checks, so turn it off first with `update_continuous_check`.
 3. **Validations and enrollments**, for each account: `list_account_validations` and `list_account_enrollments`.
 
