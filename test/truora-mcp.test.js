@@ -2500,6 +2500,12 @@ test('a secret is not shown, and the form says when it is not the same in all', 
   assert.doesNotMatch(message, /hush/);
 });
 
+test('the name of a field shows whole, however long it is', async () => {
+  const name = 'the_identifier_of_the_customer_in_the_system_of_the_branch';
+  const { message } = confirmOf(await modernTool(modernServer().server, 'repeat_write', again('create_rule', RULES.map(({ body }) => ({ body: { ...body, [name]: 'a' } }))))).params;
+  assert.ok(message.replace(/\n/g, ' ').includes(`${name} "a"`), message);
+});
+
 test('two fields that would read the same in the form are refused before anything is asked', async () => {
   const rules = (more) => RULES.map(({ body }) => ({ body: { ...body, ...more } }));
   for (const [name, calls, field] of [
@@ -2507,9 +2513,8 @@ test('two fields that would read the same in the form are refused before anythin
     ['send_chat_message', ['CHT1', 'CHT2'].map((chat_id) => ({ chat_id, body: { chat_id: 'CHT9', 'body.chat_id': chat_id, message: 'Hello' } })), 'body.chat_id'],
     ['update_rule', ['RUL1', 'RUL2'].map((rule_id) => ({ rule_id, body: { name: 'New', Rule: 'Another one' } })), 'Rule'],
     ['update_rule', ['RUL1', 'RUL2'].map((rule_id) => ({ rule_id, body: { name: 'New', 'its status': 'disabled' } })), 'its status'],
-    // Also when each is in a call of its own, or they differ only where the form cuts a name or cannot show it.
+    // Also when each is in a call of its own, or they differ only in what the form cannot show.
     ['create_rule', [{ body: { ...RULES[0].body, settings: { url: 'a' } } }, { body: { ...RULES[1].body, 'settings.url': 'b' } }], 'settings.url'],
-    ['create_rule', rules({ [`${'x'.repeat(50)}1`]: 'a', [`${'x'.repeat(50)}2`]: 'b' }), `${'x'.repeat(39)}…`],
     ['create_rule', rules({ 'type\u200b': 'other' }), 'type'],
   ]) {
     const seen = [];
