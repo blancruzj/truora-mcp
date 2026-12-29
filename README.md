@@ -300,7 +300,8 @@ answer at once, as before, and asks again with the read.
 - **Configuration** (flows, rules and their actions, roles, the settings of checks and validators, WhatsApp
   lines and templates) is shown whole, links included, so it can be read, changed and sent back. Keys,
   tokens, passwords, secrets, credentials and request headers are hidden. A CURP, an RFC or an IP address
-  written in it is still masked.
+  written in it is still masked. After `update_rule_action` the agent is told whether the `signing_key` of that
+  webhook changed, by the copy from before and the answer, or that it is not known; never the key.
 - **A record** (a process, a validation, an enrollment, a check, a customer, a user) shows only the keys the
   filter lists: ids, states and their reasons, steps, retries, scores, dates, and who it is about by name and
   email. Any other key keeps its name and shows `[hidden]`, so a field Truora adds later is hidden until

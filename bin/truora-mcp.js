@@ -355,6 +355,24 @@ const pick = (body, name) => (isObject(body) ? [body, ...Object.values(body)] : 
 const recordIn = (body, target) => (isObject(body) ? [body, ...Object.values(body)] : [])
   .find((holder) => isObject(holder) && holder[target.name] === target.id);
 
+// Every object in a value, itself and what it nests.
+const objectsIn = (value) => (Array.isArray(value) ? value.flatMap(objectsIn)
+  : isObject(value) ? [value, ...Object.values(value).flatMap(objectsIn)] : []);
+// Whether a change left a secret of Truora's as it was (`keeps` in ../lib/operations.js): told
+// without it, by the copy from before and the answer, and only when both bring it.
+function aboutSecret(op, args, before, body) {
+  const { field, id } = op.keeps;
+  const brought = (holders) => holders.map((holder) => holder[field]).find((value) => typeof value === 'string' && value !== '');
+  const was = brought(objectsIn(before && before.response).filter((holder) => holder[id] === args[id]));
+  const is = brought(objectsIn(body));
+  if (was && is) {
+    return was === is ? `The ${field} is the same as before this change.`
+      : `The ${field} changed: what checks it must be given the new one, which is in the user's log and not here.`;
+  }
+  const lacking = was ? "Truora's answer does not bring it" : is ? 'the copy from before does not bring it' : "neither the copy from before nor Truora's answer brings it";
+  return `It is not known whether the ${field} changed: ${lacking}.`;
+}
+
 // What a change changes, against how Truora has it now: the fields that differ, those of an object
 // one by one, and the fields it leaves out where the body stands for all of them (`whole`). A list
 // is told by how many it held and holds, and the names of what is not the same in it.
@@ -821,17 +839,18 @@ function createServer({
     }
     const body = parsed(answer);
     const kept = record({ ...entry, status, response: body === undefined ? null : body });
+    const secret = fine && op.keeps ? `${indent ? '\n' : ' '}${aboutSecret(op, entry.arguments, entry.before, body)}` : '';
     if (body === undefined || typeof body === 'string') {
       // Text that is not JSON is not shown. A 2xx still means it was done: a write is not to be
       // sent again.
-      return { fine, kept, said: `Truora answered ${status} ${body === undefined ? 'with no content' : 'with something that is not JSON'}.` };
+      return { fine, kept, said: `Truora answered ${status} ${body === undefined ? 'with no content' : 'with something that is not JSON'}.${secret}` };
     }
     if (!fine) {
       const lacks = aboutPermission(status, answer.text);
       return { fine, kept, said: `Truora answered ${status}: ${JSON.stringify(filter(body, { shows: op.shows, error: true }))}${lacks && `.${lacks}`}` };
     }
     const seen = filter(body, { shows: op.shows, reveal: op.reveal });
-    return { fine, kept, said: JSON.stringify(op.item ? listed(seen, op.item) : seen, null, indent) };
+    return { fine, kept, said: `${JSON.stringify(op.item ? listed(seen, op.item) : seen, null, indent)}${secret}` };
   }
   function deliver(op, answer, entry) {
     const { fine, said, kept } = receive(op, answer, entry);
