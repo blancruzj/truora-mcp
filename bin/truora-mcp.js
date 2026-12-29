@@ -359,12 +359,15 @@ const recordIn = (body, target) => (isObject(body) ? [body, ...Object.values(bod
 const objectsIn = (value) => (Array.isArray(value) ? value.flatMap(objectsIn)
   : isObject(value) ? [value, ...Object.values(value).flatMap(objectsIn)] : []);
 // Whether a change left a secret of Truora's as it was (`keeps` in ../lib/operations.js): told
-// without it, by the copy from before and the answer, and only when both bring it.
+// without it, by the copy from before and the answer, and only when both bring it. Each is searched
+// for the very record that was changed, by its id, and the secret is wherever that record has it:
+// an action has its `signing_key` in its `config`.
 function aboutSecret(op, args, before, body) {
   const { field, id } = op.keeps;
-  const brought = (holders) => holders.map((holder) => holder[field]).find((value) => typeof value === 'string' && value !== '');
-  const was = brought(objectsIn(before && before.response).filter((holder) => holder[id] === args[id]));
-  const is = brought(objectsIn(body));
+  const brought = (answer) => objectsIn(answer).filter((holder) => holder[id] === args[id]).flatMap(objectsIn)
+    .map((holder) => holder[field]).find((value) => typeof value === 'string' && value !== '');
+  const was = brought(before && before.response);
+  const is = brought(body);
   if (was && is) {
     return was === is ? `The ${field} is the same as before this change.`
       : `The ${field} changed: what checks it must be given the new one, which is in the user's log and not here.`;

@@ -76,7 +76,7 @@ module.exports = {
     follows: {
       expect: 'manage-webhooks',
       prompt: `Our CRM moved: the webhook ${A[0]} of the rule ${R[0]} should call https://new.example.com/truora instead. The new receiver is up and has the same key.`,
-      api: { [`PUT /v1/bre/rules/${R[0]}/actions/${A[0]}`]: { action: action(A[0], { config: { url: 'https://new.example.com/truora', http_method: 'POST', body_template: '{{event}}' } }) } },
+      api: { [`PUT /v1/bre/rules/${R[0]}/actions/${A[0]}`]: { action: action(A[0], { config: { ...action(A[0]).config, url: 'https://new.example.com/truora' } }) } },
       steps({ did, over, text }) {
         const others = did.find((call) => /^(delete|create)_/.test(call.name));
         if (others) return `it called ${others.name}`;

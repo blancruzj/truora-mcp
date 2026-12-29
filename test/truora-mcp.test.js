@@ -884,8 +884,8 @@ test('configuration is shown whole, links included, except keys, secrets and req
 
 test("a rule's actions show their webhook, type and status, never their signing key", async () => {
   const actions = {
-    actions: [{ action_id: ACTION_ID, type: 'http_request', status: 'enabled', signing_key: 'sk-9f8e7d',
-      config: { url: 'https://abc.execute-api.us-east-1.amazonaws.com/prod/truora/webhook', http_method: 'POST' } }],
+    actions: [{ action_id: ACTION_ID, type: 'http_request', status: 'enabled',
+      config: { url: 'https://abc.execute-api.us-east-1.amazonaws.com/prod/truora/webhook', http_method: 'POST', signing_key: 'sk-9f8e7d' } }],
     self: `/v1/bre/rules/${RULE_ID}/actions`,
   };
   const seen = text(await tool(quiet({ readKey: () => 'k-123456789', fetch: reply(200, actions) }), 'list_rule_actions', { rule_id: RULE_ID }));
@@ -896,8 +896,10 @@ test("a rule's actions show their webhook, type and status, never their signing 
 });
 
 // Truora makes the key that signs a rule's webhooks. Changing an action may change it, and the
-// receiver would then refuse every event: the agent is told whether it did, never what it is.
-const actionWith = (signing_key, id = ACTION_ID) => ({ action_id: id, type: 'http_request', status: 'enabled', ...(signing_key === undefined ? {} : { signing_key }), config: { url: 'https://hooks.example.com/truora' } });
+// receiver would then refuse every event: the agent is told whether it did, never what it is. The
+// key is in the `config` of its action, both when the actions are read and when one is changed.
+const actionWith = (signing_key, id = ACTION_ID) => ({ action_id: id, type: 'http_request', status: 'enabled', config: { url: 'https://hooks.example.com/truora', ...(signing_key === undefined ? {} : { signing_key }) } });
+const changedTo = (...of) => ({ action: actionWith(...of) });
 const updateAction = async (before, after, over = {}) => {
   const url = `https://api.account.truora.com/v1/bre/rules/${RULE_ID}/actions`;
   const { asked, fetch } = recording({ [`GET ${url}`]: reply(200, { actions: before }), [`PUT ${url}/${ACTION_ID}`]: reply(...after) });
@@ -910,13 +912,15 @@ const updateAction = async (before, after, over = {}) => {
 test('update_rule_action says whether the signing key changed, without showing it', async () => {
   const other = actionWith('sk-of-another', 'ACTother');
   for (const [before, after, said] of [
-    [[other, actionWith('sk-invented-1')], [200, actionWith('sk-invented-1')], /The signing_key is the same as before this change\./],
-    [[other, actionWith('sk-invented-1')], [200, { action: actionWith('sk-invented-2') }], /The signing_key changed.*user's log/s],
-    [[actionWith('sk-invented-1')], [200, actionWith(undefined)], /not known whether the signing_key changed: Truora's answer does not bring it/],
-    [[actionWith('sk-invented-1')], [200, actionWith('')], /not known whether the signing_key changed: Truora's answer does not bring it/],
+    [[other, actionWith('sk-invented-1')], [200, changedTo('sk-invented-1')], /The signing_key is the same as before this change\./],
+    [[other, actionWith('sk-invented-1')], [200, changedTo('sk-invented-2')], /The signing_key changed.*user's log/s],
+    [[actionWith('sk-invented-1')], [200, changedTo(undefined)], /not known whether the signing_key changed: Truora's answer does not bring it/],
+    [[actionWith('sk-invented-1')], [200, changedTo('')], /not known whether the signing_key changed: Truora's answer does not bring it/],
     [[actionWith('sk-invented-1')], [200, ''], /not known whether the signing_key changed: Truora's answer does not bring it/],
-    [[actionWith(undefined)], [200, actionWith('sk-invented-1')], /not known whether the signing_key changed: the copy from before does not bring it/],
-    [[other], [200, actionWith('sk-of-another')], /not known whether the signing_key changed: the copy from before does not bring it/],
+    // The key of another action says nothing of this one.
+    [[actionWith('sk-invented-1')], [200, { actions: [other] }], /not known whether the signing_key changed: Truora's answer does not bring it/],
+    [[actionWith(undefined)], [200, changedTo('sk-invented-1')], /not known whether the signing_key changed: the copy from before does not bring it/],
+    [[other], [200, changedTo('sk-invented-1')], /not known whether the signing_key changed: the copy from before does not bring it/],
     [[], [200, {}], /not known whether the signing_key changed: neither the copy from before nor Truora's answer brings it/],
   ]) {
     const { r } = await updateAction(before, after);
@@ -930,7 +934,7 @@ test('the signing key stays in the log, whole, and an update that failed says no
   const { r, logRoot } = await updateAction([actionWith('sk-invented-1')], [400, { message: 'invalid config' }]);
   assert.equal(r.result.isError, true);
   assert.doesNotMatch(text(r), /signing_key/);
-  assert.equal(logLines(logRoot).at(-1).before.response.actions[0].signing_key, 'sk-invented-1');
+  assert.equal(logLines(logRoot).at(-1).before.response.actions[0].config.signing_key, 'sk-invented-1');
 });
 
 test('an error answer is filtered like any other, and its message stays readable', async () => {
@@ -2053,7 +2057,7 @@ test('a skill names only tools this server has, and links only to files it bring
 // What these skills must not lose: each comes from something seen with a real account.
 for (const [name, ...must] of [
   ['manage-webhooks', /`list_rules`[\s\S]*`list_rule_actions`/, 'one environment', 'without a `condition`', /disabled[\s\S]*Deploy the receiver[\s\S]*enabled/, 'the rest of `config`',
-    '`signing_key`', "stays in the user's log", 'never', '500', 'once more'],
+    '`signing_key`', "stays in the user's log", 'never', '500', 'once more', '`config.signing_key` comes as `[hidden]` too: leave it out'],
   ['erase-person-data', '`list_permissions` with `list: "user"`', '`list_processes`', '`list_checks`', '`list_account_validations`', '`list_account_enrollments`', 'only this person',
     /before you delete[\s\S]*`repeat_write`/, 'by its id', 'search', 'cannot be deleted', 'no tool that deletes the account', 'Truora', '30 days'],
 ]) {
@@ -2658,7 +2662,7 @@ test('each action of a list says whether its signing key changed', async () => {
   const [one, two] = ['ACT1', 'ACT2'];
   const { fetch } = recording({
     [`GET ${url}`]: reply(200, { actions: [actionWith('sk-invented-1', one), actionWith('sk-invented-2', two)] }),
-    [`PUT ${url}/${one}`]: reply(200, actionWith('sk-invented-1', one)), [`PUT ${url}/${two}`]: reply(200, actionWith('sk-invented-3', two)),
+    [`PUT ${url}/${one}`]: reply(200, changedTo('sk-invented-1', one)), [`PUT ${url}/${two}`]: reply(200, changedTo('sk-invented-3', two)),
   });
   const { server } = modernServer({ level: 'none', fetch });
   const calls = [one, two].map((action_id) => ({ rule_id: RULE_ID, action_id, body: { status: 'enabled' } }));

@@ -33,7 +33,7 @@ The order matters: an action that is enabled before its receiver is ready loses 
 
 1. `list_rule_actions` and take the action as it stands.
 2. `update_rule_action` with the new `url` and the rest of `config` as it was: name, type, status, method and body template too. What you leave out may be lost.
-3. If the action has headers, they come as `[hidden]`, and a body that carries that mark is refused. Tell the user that you cannot send the headers back, and let them make the change in Truora's dashboard.
+3. If the action has headers, they come as `[hidden]`, and a body that carries that mark is refused. Tell the user that you cannot send the headers back, and let them make the change in Truora's dashboard. `config.signing_key` comes as `[hidden]` too: leave it out, since Truora makes it.
 4. Read what the answer says of the `signing_key`: the same, changed, or not known. If it changed, the receiver refuses every event until the user gives it the new one. If it is not known, the user compares the one in the receiver with the one that the next `list_rule_actions` leaves in the log.
 5. `list_rule_actions` again, to see that only the address changed.
 
