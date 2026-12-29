@@ -34,7 +34,8 @@ What the model did decides, never another model's opinion.
   the ones that needed it.
 - A pull request plays what changed for the model and, once any tool has, the dangerous ones. If nothing
   that the model sees changed, it plays none. What is already merged counts as passed only if the evals of
-  the pull request that brought it ended well: after one merged in red, the next plays every case.
+  the pull request that brought it ended well, and ran with what was merged before it: after one merged in
+  red or behind `main`, the next plays every case.
 - A run stops at the most it may spend (`mostUsd` in `config.json`), and then it has not passed. Its report
   says what it spent. Running it again goes on with what had not passed.
 

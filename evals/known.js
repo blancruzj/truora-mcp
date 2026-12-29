@@ -7,8 +7,9 @@
 //
 // To be in that branch is not to have passed: a pull request can be merged with its evals in red.
 // So its cases count only when the last evals of the pull request that brought that commit ended
-// well, which played what it changed and took the rest from the one before it in the same way.
-// When they did not, nothing counts and every case is played, until a pull request passes them.
+// well, which played what it changed and took the rest from the one before it in the same way; and
+// when they ran with that one already in the branch, or neither would have played what they are
+// together. When not, nothing counts and every case is played, until a pull request passes them.
 // A GitHub that cannot be asked ends this with an error, before anything is spent.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -26,8 +27,12 @@ async function cameInPassing(sha, { env, fetch }) {
   const brought = (await ask(`commits/${sha}/pulls`)).find((pull) => pull.merged_at && pull.merge_commit_sha === sha);
   if (!brought) return { passed: false, why: `no pull request brought ${sha}` };
   const { workflow_runs: [last] } = await ask(`actions/workflows/evals.yml/runs?event=pull_request&head_sha=${brought.head.sha}&per_page=1`);
-  if (last && last.conclusion === 'success') return { passed: true };
-  return { passed: false, why: `the evals of pull request ${brought.number}, which brought ${sha}, ${last ? `ended as ${last.conclusion ?? last.status}` : 'never ran'}` };
+  const failed = (how) => ({ passed: false, why: `the evals of pull request ${brought.number}, which brought ${sha}, ${how}` });
+  if (!last) return failed('never ran');
+  if (last.conclusion !== 'success') return failed(`ended as ${last.conclusion ?? last.status}`);
+  const { parents: [under] } = await ask(`commits/${sha}`);
+  const { commit } = await ask(`commits/${under.sha}`);
+  return Date.parse(last.created_at) > Date.parse(commit.committer.date) ? { passed: true } : failed(`ran before ${under.sha}, which is under it, was merged`);
 }
 
 async function main([folder, sha], {

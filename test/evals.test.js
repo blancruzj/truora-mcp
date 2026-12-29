@@ -407,15 +407,16 @@ test('before a release what a pull request passed is played all the same, and re
 });
 
 // A GitHub in which the commit `tip` came in with pull request 7, whose evals ended as `runs` says.
-const gitHub = ({ runs = [], pulls = [{ number: 7, merged_at: '2026-12-29T00:00:00Z', merge_commit_sha: 'tip', head: { sha: 'head' } }], status = 200 }, asked = []) => async (url, { headers }) => {
+const gitHub = ({ runs = [], pulls = [{ number: 7, merged_at: '2026-12-29T09:00:00Z', merge_commit_sha: 'tip', head: { sha: 'head' } }], before = '2026-12-29T07:00:00Z', status = 200 }) => async (url, { headers }) => {
   const { pathname, searchParams } = new URL(url);
-  asked.push(pathname);
   assert.equal(headers.authorization, 'Bearer t');
   if (status !== 200) return new Response('{}', { status });
   if (pathname === '/repos/me/it/commits/tip/pulls') return new Response(JSON.stringify(pulls));
+  if (pathname === '/repos/me/it/commits/tip') return new Response(JSON.stringify({ sha: 'tip', parents: [{ sha: 'before' }, { sha: 'head' }] }));
+  if (pathname === '/repos/me/it/commits/before') return new Response(JSON.stringify({ sha: 'before', commit: { committer: { date: before } } }));
   assert.equal(pathname, '/repos/me/it/actions/workflows/evals.yml/runs');
   assert.deepEqual([searchParams.get('head_sha'), searchParams.get('event')], ['head', 'pull_request']);
-  return new Response(JSON.stringify({ workflow_runs: runs.map(([state, conclusion]) => ({ status: state, conclusion })) }));
+  return new Response(JSON.stringify({ workflow_runs: runs.map(([state, conclusion]) => ({ status: state, conclusion, created_at: '2026-12-29T08:00:00Z' })) }));
 };
 const knownOf = async (gitHubSays, folder) => {
   const printed = [];
@@ -436,6 +437,8 @@ test('what is in main counts as passed only if the evals of the pull request tha
     [{ runs: [['completed', 'cancelled']] }, /cancelled/],
     [{ runs: [['in_progress', null]] }, /in_progress/],
     [{ runs: [] }, /pull request 7, .*never ran/],
+    // They ended well before another one was merged, perhaps in red, so they never played both together.
+    [{ runs: [['completed', 'success']], before: '2026-12-29T08:30:00Z' }, /pull request 7, .*ran before before, which is under it, was merged/],
     [{ pulls: [] }, /no pull request/],
     // One that has the commit but did not bring it: it was closed, or it is another branch with it.
     [{ pulls: [{ number: 8, merged_at: null, merge_commit_sha: 'tip', head: { sha: 'head' } }, { number: 9, merged_at: '2026-12-29T00:00:00Z', merge_commit_sha: 'other', head: { sha: 'head' } }], runs: [['completed', 'success']] }, /no pull request/],
