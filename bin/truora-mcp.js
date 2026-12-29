@@ -432,22 +432,22 @@ function summaryOf(op, args, target, found, now) {
 }
 
 // One call of several as their form tells it (../lib/repeat.js): what it acts on, by the name that
-// `found` has for it, how that stands, and every field.
+// `found` has for it, how that stands, and every field, each with its place in the call (`at`).
 function callIn(args, target, found, standing) {
   const { body, ...others } = args;
-  const rest = { ...others };
-  for (const [name, value] of Object.entries(isObject(body) ? body : {})) {
-    if (target && name === target.name && value === target.id) continue;
-    rest[Object.hasOwn(others, name) ? `body.${name}` : name] = value;
-  }
-  if (target && rest[target.name] === target.id) delete rest[target.name];
-  if (!target) return { parts: partsOf(rest) };
+  const aboutTarget = ([name, value]) => target && name === target.name && value === target.id;
+  const parts = [
+    ...Object.entries(others).filter((field) => !aboutTarget(field)).flatMap(([name, value]) => partsOf({ [name]: value })),
+    ...Object.entries(isObject(body) ? body : {}).filter((field) => !aboutTarget(field))
+      .flatMap(([name, value]) => partsOf({ [name]: value }, Object.hasOwn(others, name) ? 'body.' : '', ['body'])),
+  ];
+  if (!target) return { parts };
   const facts = standing ? Object.entries(found.facts ?? {}) : [];
   return {
     called: target.called,
     about: found.name || (found.facts ? target.id : `${target.id} (not read)`),
     id: target.id,
-    parts: [...facts.map(([name, text]) => ({ name: `its ${name}`, text, same: text })), ...partsOf(rest)],
+    parts: [...facts.map(([name, text]) => ({ name: `its ${name}`, at: ['found', name], text, same: text })), ...parts],
   };
 }
 
@@ -900,8 +900,9 @@ function createServer({
         // Many records of Truora have no name, and its ids are long. When how each stands leaves no
         // room for all the calls, the calls are what the user needs to see.
         const whole = form(true);
-        const { message, fits, alike } = whole.message ? whole : form(false);
+        const { message, fits, alike, twice } = whole.message || whole.twice ? whole : form(false);
         if (message) return message;
+        if (twice) return { wrong: wrongly(`two different fields would read as '${twice}' in the form, so the user could not tell which one is sent: take out the one that ${op.name} does not take, or send each call on its own`) };
         if (alike) return { wrong: wrongly(`calls ${alike[0] + 1} and ${alike[1] + 1} would read the same in the form, so the user could not tell them apart: send one of them on its own`) };
         return { wrong: wrongly(fits > 1
           ? `the user must see every call whole in one form, and only the first ${fits} fit: send them in lots of about that many`

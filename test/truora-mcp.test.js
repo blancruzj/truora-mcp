@@ -2423,6 +2423,33 @@ test('a secret is not shown, and the form says when it is not the same in all', 
   assert.doesNotMatch(message, /hush/);
 });
 
+test('two fields that would read the same in the form are refused before anything is asked', async () => {
+  const rules = (more) => RULES.map(({ body }) => ({ body: { ...body, ...more } }));
+  for (const [name, calls, field] of [
+    ['create_rule', rules({ 'settings.url': 'https://good.example.com', settings: { url: 'https://bad.example.com' } }), 'settings.url'],
+    ['send_chat_message', ['CHT1', 'CHT2'].map((chat_id) => ({ chat_id, body: { chat_id: 'CHT9', 'body.chat_id': chat_id, message: 'Hello' } })), 'body.chat_id'],
+    ['update_rule', ['RUL1', 'RUL2'].map((rule_id) => ({ rule_id, body: { name: 'New', Rule: 'Another one' } })), 'Rule'],
+    ['update_rule', ['RUL1', 'RUL2'].map((rule_id) => ({ rule_id, body: { name: 'New', 'its status': 'disabled' } })), 'its status'],
+    // Also when each is in a call of its own, or they differ only where the form cuts a name or cannot show it.
+    ['create_rule', [{ body: { ...RULES[0].body, settings: { url: 'a' } } }, { body: { ...RULES[1].body, 'settings.url': 'b' } }], 'settings.url'],
+    ['create_rule', rules({ [`${'x'.repeat(50)}1`]: 'a', [`${'x'.repeat(50)}2`]: 'b' }), `${'x'.repeat(39)}…`],
+    ['create_rule', rules({ 'type\u200b': 'other' }), 'type'],
+  ]) {
+    const seen = [];
+    const { server, out } = modernServer({ fetch: async (url, init) => { seen.push(`${init.method} ${url}`); return reply(200, { rule_id: url.split('/').at(-1), name: 'Sign-ups', status: 'enabled' })(); } });
+    const r = await modernTool(server, 'repeat_write', again(name, calls));
+    assert.equal(r.result.isError, true, field);
+    assert.ok(text(r).includes(`two different fields would read as '${field}' in the form`), text(r));
+    assert.match(text(r), /Nothing was sent\./);
+    assert.deepEqual([changes(seen), out], [[], []]);
+  }
+});
+
+test('the name of a field cannot pass for another field with its value', async () => {
+  const message = await formOfRepeat(again('create_rule', RULES.map(({ body }) => ({ body: { ...body, 'url "https://good.example.com", note': 'x' } }))));
+  assert.match(message.replace(/\n/g, ' '), /"url \\"https:\/\/good\.example\.com\\", note" "x"/);
+});
+
 test('calls that do not fit whole in the form are not asked for: the answer says how many do', async () => {
   const seen = [];
   const { server, out } = modernServer({ fetch: repeatFetch(seen, refuse) });
