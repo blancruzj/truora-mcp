@@ -991,6 +991,43 @@ test('the hint of an error is shown', async () => {
   assert.ok(text(r).includes('"hint":"The HTTP Method, endpoint or resources may not be supported"'), text(r));
 });
 
+// A key without a permission: Truora says which in its message, and only a change to the key helps.
+const LACKS = { code: 403, http_code: 403, message: 'The user does not have permission: identity.processes.delete' };
+const KEYS_OWN = [/permission is the key's/, /Truora's dashboard/, /list_permissions with list: "user"/, /[Cc]alling again/];
+
+test('a 403 that names a missing permission says whose it is, where it is changed and that calling again is no use', async () => {
+  for (const [name, args] of [['delete_check', { check_id: 'CHK1' }], ['get_flow', { flow_id: FLOW_ID }], ['create_role', { body: { role_name: 'x' } }]]) {
+    const r = await tool(await claude({ readKey: () => 'k-123456789', fetch: reply(403, LACKS) }), name, args);
+    assert.equal(r.result.isError, true);
+    assert.ok(text(r).includes('identity.processes.delete'), text(r));
+    for (const said of KEYS_OWN) assert.match(text(r), said);
+  }
+});
+
+test('a copy that cannot be read for want of a permission says which, and nothing is sent', async () => {
+  const { asked, fetch } = recording({ [`GET https://api.account.truora.com/v1/bre/rules/${RULE_ID}`]: reply(403, LACKS) });
+  const r = await tool(await claude({ readKey: () => 'k-123456789', fetch }), 'delete_rule', { rule_id: RULE_ID });
+  assert.match(text(r), /could not be read first \(Truora answered 403 to get_rule\), so nothing was sent\./);
+  assert.ok(text(r).includes('identity.processes.delete'), text(r));
+  for (const said of KEYS_OWN) assert.match(text(r), said);
+  assert.deepEqual(asked.map(({ method }) => method), ['GET']);
+});
+
+test('any other error says nothing of permissions', async () => {
+  for (const [status, body] of [[403, { message: 'Missing Authentication Token' }], [403, ''], [403, { message: 'Forbidden' }], [400, { message: 'invalid permission name' }], [401, { message: 'Unauthorized' }], [500, LACKS]]) {
+    const r = await tool(await claude({ readKey: () => 'k-123456789', fetch: reply(status, body) }), 'delete_check', { check_id: 'CHK1' });
+    assert.equal(r.result.isError, true);
+    assert.doesNotMatch(text(r), /list_permissions/, `${status} ${JSON.stringify(body)}`);
+  }
+});
+
+test('no tool is hidden for want of a permission: the list a key gives of its own is not taken as the whole of them', async () => {
+  const server = await claude({ readKey: () => 'k-123456789', fetch: reply(200, { permissions: [] }) });
+  await tool(server, 'list_permissions', { list: 'user' });
+  assert.equal((await call(server, 'tools/list')).result.tools.length, OPERATIONS.length);
+  assert.match(OPERATIONS.find((op) => op.name === 'list_permissions').description, /may leave out/);
+});
+
 test('what a background check found stays hidden, its summary too', async () => {
   const seen = text(await tool(answered({ summary: 'JOSE PEREZ GONZALEZ: 2 antecedentes' }), 'get_check_summary', { check_id: 'CHK1' }));
   assert.ok(seen.includes('"summary": "[hidden]"'), seen);

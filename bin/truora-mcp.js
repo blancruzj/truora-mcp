@@ -309,6 +309,11 @@ const EXTENSIONS = {
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
 };
 
+// What an answer of 403 that names a permission means, which Truora does not say. Any other 403 (a
+// path it does not know, for one) is told as it came.
+const LACKS_PERMISSION = 'That permission is the key\'s: it is given in Truora\'s dashboard, by the user, and no tool here can give it. list_permissions with list: "user" shows the ones this key has. Calling again is no use until the key is changed.';
+const aboutPermission = (status, text = '') => (status === 403 && /permission|permiso/i.test(text) ? ` ${LACKS_PERMISSION}` : '');
+
 // Which writes ask first, as the installer set it. A value that is not one of the levels asks for
 // all of them, and is reported (`unknown`).
 function levelFor(env = process.env) {
@@ -765,7 +770,7 @@ function createServer({
     // now.
     let before;
     if (op.backup) {
-      const unsent = (why) => ({ state: 'unsent', said: `${op.name}: ${why}, so nothing was sent.` });
+      const unsent = (why, more = '') => ({ state: 'unsent', said: `${op.name}: ${why}, so nothing was sent.${more}` });
       const reader = byName.get(op.backup);
       const readArgs = Object.fromEntries(pathNames(reader).map((name) => [name, args[name]]));
       let copy;
@@ -775,7 +780,9 @@ function createServer({
         return unsent(`what it would change could not be read first (${withoutKey(error.message)})`);
       }
       if (!(copy.status >= 200 && copy.status < 300)) {
-        return unsent(`what it would change could not be read first (Truora answered ${copy.status} to ${reader.name})`);
+        const lacks = aboutPermission(copy.status, copy.text);
+        const why = lacks ? ` Truora said: ${JSON.stringify(filter(parsed(copy), { shows: reader.shows, error: true }))}.${lacks}` : '';
+        return unsent(`what it would change could not be read first (Truora answered ${copy.status} to ${reader.name})`, why);
       }
       before = { tool: reader.name, status: copy.status, response: parsed(copy) };
       // The copy is kept before the change leaves, in a line of its own. Kept only with the
@@ -819,7 +826,10 @@ function createServer({
       // sent again.
       return { fine, kept, said: `Truora answered ${status} ${body === undefined ? 'with no content' : 'with something that is not JSON'}.` };
     }
-    if (!fine) return { fine, kept, said: `Truora answered ${status}: ${JSON.stringify(filter(body, { shows: op.shows, error: true }))}` };
+    if (!fine) {
+      const lacks = aboutPermission(status, answer.text);
+      return { fine, kept, said: `Truora answered ${status}: ${JSON.stringify(filter(body, { shows: op.shows, error: true }))}${lacks && `.${lacks}`}` };
+    }
     const seen = filter(body, { shows: op.shows, reveal: op.reveal });
     return { fine, kept, said: JSON.stringify(op.item ? listed(seen, op.item) : seen, null, indent) };
   }

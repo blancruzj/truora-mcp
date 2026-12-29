@@ -307,7 +307,9 @@ answer at once, as before, and asks again with the read.
   someone lists it. CURP and RFC (also when written inside a text), dates of birth, addresses, photos, videos
   and file links, IP addresses, devices and location, what a person answered in a step and what a background
   check found are hidden; a phone shows its last 4 digits.
-- Errors go through the same filter; their messages stay readable.
+- Errors go through the same filter; their messages stay readable. To one that names a permission the key lacks
+  (403) the server adds where that is changed, how to see the permissions the key has, and that calling again is
+  no use. It hides no tool for it: Truora's list of a key's permissions can leave out some that work.
 
 Known gaps: a name, an email and a document number are shown, since they are what one debugs with. A phone
 number, an address or a date of birth written inside free text (a name, a message, a setting) is not masked.
