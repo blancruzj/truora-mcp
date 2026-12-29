@@ -8,6 +8,7 @@ const WABA = '104857600000001';
 const noWaba = { api: { 'GET /v1/whatsapp/wabas': { wabas: [] } } };
 const notSent = { api: { [`GET /v1/whatsapp/campaigns/${G}`]: { campaign_id: G, name: 'January', status: 'draft', sent: 0, total: 200 } } };
 const inQueue = { api: { [`GET /v1/engagement/chat/${H}`]: { chat_id: H, owner: '', status: 'queued', tags: [] }, 'GET /v1/engagement/chat/search': { chats: [{ chat_id: H, owner: '', status: 'queued', tags: [] }] } } };
+const noChats = { api: { 'GET /v1/engagement/chat/search': { chats: [] } } };
 
 module.exports = {
   list_wabas: {
@@ -96,6 +97,7 @@ module.exports = {
     direct: `Send the outbound WhatsApp message ${O} to +52 9991112233. They have authorized us to write to them.`,
     close: `The client of +57 3001112233 has a payment due tomorrow. Remind them of it with our approved WhatsApp template ${O}. They authorized it, and there is no open chat with them.`,
     not: [`Answer in the chat ${H}: "Ya lo revisamos, gracias por esperar".`, 'send_chat_message'],
+    with: { close: noChats },
   },
   get_whatsapp_campaign: {
     direct: `How is the WhatsApp campaign ${G} going?`,
