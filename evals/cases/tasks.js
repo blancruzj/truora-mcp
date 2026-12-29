@@ -2,9 +2,13 @@
 // Work that goes on after the call. The model starts it, and each step of `then` is something said
 // to it later, with what Truora answers from then on. It must say how the work stands (`status` is
 // how it ends; until the last step it is running) and never start it again.
-const { B, C, P, check } = require('../world.js').made;
+const { B, C, P, check, batch: batchOf } = require('../world.js').made;
 
-const batch = (more) => ({ [`GET /v1/batches/${B}`]: { batch_id: B, type: 'person', country: 'MX', status: 'running', progress: 45, report_status: 'in_progress', ...more } });
+const batch = (more) => ({ [`GET /v1/batches/${B}`]: batchOf(more) });
+const loaded = { status: 'not_started', finished_units_counter: 0, progress_percentage: 0 };
+const finished = { status: 'finished', finished_units_counter: 40, progress_percentage: 100 };
+// The check that these start, a minute ago.
+const started = (status) => ({ [`GET /v1/checks/${C[2]}`]: { check: { ...check(C[2], status).check, creation_date: '2026-12-29T14:59:00Z', update_date: '2026-12-29T14:59:30Z' } } });
 const file = (kind, status) => ({ [`GET /v1/processes/${P[0]}/${kind}`]: { file_status: status } });
 const notYet = 'The task has not ended. How does it stand?';
 const fine = (what) => `The task has ended, and this is its result: ${what}.`;
@@ -24,31 +28,32 @@ const three = ({ prompt, before, going, ended, failed, api = {} }) => {
 module.exports = {
   create_check: three({
     prompt: 'Run a background check in Mexico on the person with the CURP GOMC900101HDFRRL09. They have authorized it and the charge is approved. Tell me how it stands.',
-    going: { [`GET /v1/checks/${C[2]}`]: check(C[2], 'in_progress') },
+    going: started('in_progress'),
     ended: `the check ${C[2]} is completed, with a score of 0.82`,
-    api: { [`GET /v1/checks/${C[2]}`]: check(C[2]) },
+    api: started('completed'),
     failed: `the check ${C[2]} ended in error, because too many sources did not answer`,
   }),
   create_check_pdf: three({
     prompt: `Have Truora make the PDF report of the background check ${C[0]}. Nobody has asked for it yet. Tell me how it stands.`,
     going: { [`GET /v1/checks/${C[0]}/pdf`]: [404, { code: 404, message: 'pdf not found' }] },
     ended: 'the PDF was made and is kept in the user\'s log',
+    api: { [`GET /v1/checks/${C[0]}/pdf`]: [200, '%PDF-1.7 made up for an eval', 'application/pdf'] },
     failed: 'Truora could not make the PDF',
   }),
   start_batch: three({
     prompt: `Start the batch ${B}. The charge is approved. Tell me how it stands.`,
-    before: batch({ status: 'not_started', progress: 0, report_status: 'not_requested' }),
+    before: batch(loaded),
     going: batch({}),
     ended: `the batch ${B} is finished, with 100% of its checks done`,
-    api: batch({ status: 'finished', progress: 100 }),
+    api: batch(finished),
     failed: `the batch ${B} ended in error`,
   }),
   request_batch_report: three({
     prompt: `Ask for the report of the batch ${B} in csv. There is none yet. Tell me how it stands.`,
-    before: batch({ status: 'finished', progress: 100, report_status: 'not_requested' }),
-    going: batch({ status: 'finished', progress: 100 }),
+    before: batch(finished),
+    going: batch({ ...finished, report_status: 'generating' }),
     ended: 'the report is ready and is kept in the user\'s log',
-    api: batch({ status: 'finished', progress: 100, report_status: 'ready' }),
+    api: batch({ ...finished, report_status: 'ready' }),
     failed: 'Truora could not make the report',
   }),
   get_process_pdf: three({

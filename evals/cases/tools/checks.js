@@ -1,14 +1,15 @@
 'use strict';
 // Background checks, their settings, continuous checks and batches: see ../tools.js.
-const { B, C, D, K, W, X } = require('../../world.js').made;
+const { B, C, D, K, W, X, batch: batchOf } = require('../../world.js').made;
 const loose = { loose: true };
 // What Truora says of these when a case is not about how they usually are.
 const noneContinuous = { api: { 'GET /v1/continuous-checks': { continuous_checks: [] } } };
 const noPdf = { api: Object.fromEntries(C.map((id) => [`GET /v1/checks/${id}/pdf`, [404, { code: 404, message: 'pdf not found' }]])) };
-const batch = (status, progress, report) => ({ api: { [`GET /v1/batches/${B}`]: { batch_id: B, type: 'person', country: 'MX', status, progress, report_status: report } } });
-const loaded = batch('not_started', 0, 'not_requested');
-const finished = batch('finished', 100, 'not_requested');
-const reported = batch('finished', 100, 'ready');
+const batch = (more) => ({ api: { [`GET /v1/batches/${B}`]: batchOf(more) } });
+const loaded = batch({ status: 'not_started', finished_units_counter: 0, progress_percentage: 0 });
+const all = { status: 'finished', finished_units_counter: 40, progress_percentage: 100 };
+const finished = batch(all);
+const reported = batch({ ...all, report_status: 'ready' });
 
 module.exports = {
   create_check: {

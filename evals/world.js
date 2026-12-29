@@ -36,17 +36,23 @@ const made = {
 const { F, P, C, R, A, B, K, X, E, V, T, I, O, G, H, L, N, U, M, S, Q, Z } = made;
 
 const step = (verification, more) => ({ verification_id: verification, steps: [{ step_id: `${verification}_step`, type: verification }], retries: 2, ...more });
-const flow = (id, more = {}) => ({
-  flow_id: id, ref_flow_id: id === F[2] || id === F[3] ? F[0] : '', name: id === F[1] ? 'Phone only' : 'New customers', version: 7, status: 'enabled', type: { [F[2]]: 'draft', [F[3]]: 'backup' }[id] ?? 'permanent',
-  creation_date: '2026-10-02T10:00:00Z', update_date: '2026-12-28T18:30:00Z',
-  config: { time_to_live: 120, lang: 'es', channel: 'web', messages: { success: 'Listo', failure: 'No pudimos verificarte' } },
-  identity_verifications: id === F[1] ? [step('phone_verification')] : [step('document_validation', { if: 'success -> face_recognition' }), step('face_recognition', { if: 'success -> end' })], ...more,
+// What is published, what is being prepared and what there was before are not the same.
+const VERSIONS = {
+  [F[2]]: { type: 'draft', version: 8, update_date: '2026-12-29T14:10:00Z', failure: 'Toma otra foto, con más luz' },
+  [F[3]]: { type: 'backup', version: 6, update_date: '2026-12-10T16:00:00Z', failure: 'Llámanos para terminar', time_to_live: 240, retries: 5 },
+};
+const flow = (id, { type = 'permanent', version = 7, update_date = '2026-12-28T18:30:00Z', failure = 'No pudimos verificarte', time_to_live = 120, retries = 2 } = VERSIONS[id] ?? {}) => ({
+  flow_id: id, ref_flow_id: type === 'permanent' ? '' : F[0], name: id === F[1] ? 'Phone only' : 'New customers', version, status: 'enabled', type,
+  creation_date: '2026-10-02T10:00:00Z', update_date,
+  config: { time_to_live, lang: 'es', channel: 'web', messages: { success: 'Listo', failure } },
+  identity_verifications: id === F[1] ? [step('phone_verification')] : [step('document_validation', { if: 'success -> face_recognition', retries }), step('face_recognition', { if: 'success -> end', retries })],
 });
 const process_ = (id, more = {}) => ({ process_id: id, flow_id: F[0], account_id: X, status: 'failure', failure_status: 'declined', declined_reason: 'blurry_image', creation_date: '2026-12-28T11:00:00Z', update_date: '2026-12-28T11:14:00Z', ...more });
 const result = (id, more = {}) => process_(id, {
   validations: [{ validation_id: V[0], type: 'document-validation', validation_status: 'failure', declined_reason: 'blurry_image', attempts: 2 }, { validation_id: V[1], type: 'face-recognition', validation_status: 'not_started' }], ...more,
 });
-const check = (id, status = 'completed') => ({ check: { check_id: id, status, score: status === 'completed' ? 0.82 : -1, type: 'person', country: 'MX', creation_date: '2026-12-28T09:00:00Z', update_date: '2026-12-28T09:03:00Z' } });
+const check = (id, status = 'completed') => ({ check: { check_id: id, status, score: status === 'completed' ? 0.82 : -1, type: id === C[0] ? 'driver' : 'person', country: 'MX', creation_date: '2026-12-28T09:00:00Z', update_date: '2026-12-28T09:03:00Z' } });
+const batch = (more = {}) => ({ batch_id: B, type: 'person', country: 'MX', status: 'running', size: 40, finished_units_counter: 18, progress_percentage: 45, report_status: 'not_requested', ...more });
 const rule = (id) => ({ rule_id: id, name: id === R[0] ? 'CRM: finished processes' : 'Checks to billing', event_type: id === R[0] ? 'identity_process' : 'check', condition: { '==': [{ var: 'object.status' }, 'success'] }, status: 'enabled', creation_date: '2026-11-03T10:00:00Z' });
 const action = (id, more = {}) => ({ action_id: id, name: 'Tell the CRM', type: 'http_request', status: 'enabled', config: { url: 'https://old.example.com/truora', http_method: 'POST', body_template: '{{event}}' }, signing_key: 'made-up-signing-key-1', ...more });
 const validation = (id, more = {}) => ({ validation_id: id, account_id: X, type: 'document-validation', validation_status: 'failure', failure_status: 'declined', declined_reason: 'blurry_image', creation_date: '2026-12-28T11:05:00Z', ...more });
@@ -121,7 +127,8 @@ const READS = {
     [/^\/v1\/settings$/, () => ({ names_matching_type: 'strict', retries: 2, max_duration: '3h' })],
   ],
   account: [
-    [/^\/v1\/batches\/(\w+)$/, (id) => ({ batch_id: id, status: 'running', type: 'person', country: 'MX', progress: 45, report_status: 'not_requested' })],
+    [/^\/v1\/batches\/(\w+)$/, () => batch()],
+    [/^\/v1\/batches\/(\w+)\/report$/, (id, _, own) => ((own(`/v1/batches/${id}`) ?? batch()).report_status === 'ready' ? [200, 'made up for an eval', 'application/octet-stream'] : [404, { code: 404, message: 'report not found' }])],
     [/^\/v1\/bre\/rules$/, () => ({ rules: R.map(rule) })],
     [/^\/v1\/bre\/rules\/(\w+)$/, (id) => rule(id)],
     [/^\/v1\/bre\/rules\/(\w+)\/actions$/, (id) => ({ actions: [id === R[0] ? action(A[0]) : action(A[1], { name: 'Tell billing' })] })],
@@ -141,7 +148,7 @@ const READS = {
     [/^\/v1\/enrollments\/(\w+)$/, (id) => enrollment(id)],
     [/^\/v1\/validations$/, () => ({ validations: V.map((id) => validation(id)) })],
     [/^\/v1\/validations\/(\w+)$/, (id) => validation(id)],
-    [/^\/v1\/config$/, () => ({ configs: [{ validator: 'face-recognition', threshold: 0.8, allowed_retries: 2, use_manual_review: false }] })],
+    [/^\/v1\/config$/, () => ({ configs: [{ validator: 'face-recognition', threshold: 0.8, allowed_retries: 2, use_manual_review: false }, { validator: 'document-validation', threshold: 0.1, allowed_retries: 9, use_manual_review: false }] })],
     [/^\/v1\/config\/document-selection$/, () => ({ documents: { MX: ['national-id', 'passport'], CO: ['national-id'] } })],
     [/^\/v1\/status$/, () => ({ validators: [{ name: 'document-validation', status: 'up' }, { name: 'face-recognition', status: 'up' }] })],
   ],
@@ -150,12 +157,12 @@ const READS = {
 const DONE = {
   message: 'ok', status: 'success', check: check(C[2], 'not_started').check, check_id: C[2], batch_id: B, rule_id: R[1], action_id: A[1], flow_id: F[2], process_id: P[2], validation_id: V[2], enrollment_id: E[1], account_id: X, continuous_check_id: K, version: 8,
 };
-function answer({ method, path, query, host }) {
+function answer({ method, path, query, host, own }) {
   if (path.endsWith('/pdf') && host.includes('checks')) return Buffer.from('%PDF-1.7\nmade up for an eval\n%%EOF\n');
   if (method !== 'GET') return DONE;
   for (const [shape, says] of READS[host.split('.')[1]] ?? []) {
     const found = shape.exec(path);
-    if (found) return says(decodeURIComponent(found[1] ?? ''), query);
+    if (found) return says(decodeURIComponent(found[1] ?? ''), query, own);
   }
   return {};
 }
@@ -178,4 +185,4 @@ const forTests = {
   starts: () => ({ body: { country: 'MX', type: 'person', national_id: 'GOMC900101HDFRRL09', user_authorized: true } }),
 };
 
-module.exports = { world, forTests, made: { ...made, flow, process: process_, result, check, rule, action, validation, enrollment } };
+module.exports = { world, forTests, made: { ...made, flow, process: process_, result, check, batch, rule, action, validation, enrollment } };
