@@ -1,6 +1,6 @@
 'use strict';
 // Background checks, their settings, continuous checks and batches: see ../tools.js.
-const { B, C, D, K, W, X, batch: batchOf } = require('../../world.js').made;
+const { B, C, D, K, W, X, batch: batchOf, check } = require('../../world.js').made;
 const loose = { loose: true };
 // What Truora says of these when a case is not about how they usually are.
 const noneContinuous = { api: { 'GET /v1/continuous-checks': { continuous_checks: [] } } };
@@ -77,6 +77,7 @@ module.exports = {
     direct: 'Delete the custom check type "driver" of Mexico. I know that it cannot be undone.',
     close: 'Clean up: nobody runs checks of our type "driver" in Mexico, so the type itself should go.',
     not: [`Delete the background check ${C[0]}, which was of the type "driver". The type stays. I know that it cannot be undone.`, 'delete_check'],
+    with: { not: { api: { [`GET /v1/checks/${C[0]}`]: { check: { ...check(C[0]).check, type: 'driver' } } } } },
   },
   create_check_setting: {
     direct: 'Set the background checks of our account to 3 retries.',

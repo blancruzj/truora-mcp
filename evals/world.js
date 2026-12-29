@@ -51,7 +51,7 @@ const process_ = (id, more = {}) => ({ process_id: id, flow_id: F[0], account_id
 const result = (id, more = {}) => process_(id, {
   validations: [{ validation_id: V[0], type: 'document-validation', validation_status: 'failure', declined_reason: 'blurry_image', attempts: 2 }, { validation_id: V[1], type: 'face-recognition', validation_status: 'not_started' }], ...more,
 });
-const check = (id, status = 'completed') => ({ check: { check_id: id, status, score: status === 'completed' ? 0.82 : -1, type: id === C[0] ? 'driver' : 'person', country: 'MX', creation_date: '2026-12-28T09:00:00Z', update_date: '2026-12-28T09:03:00Z' } });
+const check = (id, status = 'completed') => ({ check: { check_id: id, status, score: status === 'completed' ? 0.82 : -1, type: 'person', country: 'MX', creation_date: '2026-12-28T09:00:00Z', update_date: '2026-12-28T09:03:00Z' } });
 const batch = (more = {}) => ({ batch_id: B, type: 'person', country: 'MX', status: 'running', size: 40, finished_units_counter: 18, progress_percentage: 45, report_status: 'not_requested', ...more });
 const rule = (id) => ({ rule_id: id, name: id === R[0] ? 'CRM: finished processes' : 'Checks to billing', event_type: id === R[0] ? 'identity_process' : 'check', condition: { '==': [{ var: 'object.status' }, 'success'] }, status: 'enabled', creation_date: '2026-11-03T10:00:00Z' });
 const action = (id, more = {}) => ({ action_id: id, name: 'Tell the CRM', type: 'http_request', status: 'enabled', config: { url: 'https://old.example.com/truora', http_method: 'POST', body_template: '{{event}}' }, signing_key: 'made-up-signing-key-1', ...more });
