@@ -2430,11 +2430,50 @@ test('when a value does not fit whole beside so many calls, fewer calls fit; non
   assert.deepEqual(out, []);
 });
 
+// Records without a name, as Truora answers them.
+const nameless = async (url) => reply(200, { check_id: url.split('/').at(-1), type: 'person', country: 'MX', status: 'completed' })();
+const longId = (n) => `CHK${((n + 1) * 2654435761).toString(16).padStart(16, '0').repeat(2)}`;
+
+test('fifteen records without a name fit in one form, each by the last eight characters of its id', async () => {
+  const ids = Array.from({ length: 15 }, (_, i) => longId(i));
+  const message = inFour(await formOfRepeat(again('delete_check', ids.map((check_id) => ({ check_id }))), { fetch: nameless }));
+  assert.match(message, /\nCheck: …/);
+  assert.deepEqual([...message.matchAll(/…([0-9a-f]+)/g)].map((found) => found[1]), ids.map((id) => id.slice(-8)));
+  // While they fit whole, they are shown whole.
+  const four = inFour(await formOfRepeat(again('delete_check', ids.slice(0, 4).map((check_id) => ({ check_id }))), { fetch: nameless }));
+  for (const id of ids.slice(0, 4)) assert.ok(four.includes(id), four);
+});
+
+test('two ids with the same end are made longer until they are not the same', async () => {
+  const ids = [`CHK${'a'.repeat(23)}200000001`, `CHK${'b'.repeat(23)}100000001`, ...Array.from({ length: 6 }, (_, i) => longId(i))];
+  const message = inFour(await formOfRepeat(again('delete_check', ids.map((check_id) => ({ check_id }))), { fetch: nameless }));
+  assert.ok(message.includes('Check: …200000001; …100000001; '), message);
+});
+
+test('twelve rules fit in one form: what their names share is said once, and each shows what follows, cut', async () => {
+  const name = (id) => `Package A${3520079 + Number(id.slice(3))} - Webhook of production`;
+  const fetch = async (url) => { const id = url.split('/').at(-1); return reply(200, { rule_id: id, name: name(id) })(); };
+  const calls = Array.from({ length: 12 }, (_, i) => ({ rule_id: `RUL${i}`, body: { status: 'disabled' } }));
+  assert.equal(inFour(await formOfRepeat(again('update_rule', calls), { fetch })), [
+    'Send 12 × update_rule to Truora, on your live account?',
+    'Rule "Package A…": 3520079…; 3520080…; 3520081…; 3520082…; 3520083…;',
+    '3520084…; 3520085…; 3520086…; 3520087…; 3520088…; 3520089…; 3520090…',
+    'In all: status "disabled"',
+  ].join('\n'));
+});
+
+test('the agent is asked to show the list whole in the chat before it calls repeat_write', async () => {
+  const { description } = (await modernCall(modernServer().server, 'tools/list')).result.tools.find(({ name }) => name === 'repeat_write');
+  assert.match(description, /first show the user in the chat[^.]*full name and id/);
+  const skill = fs.readFileSync(path.join(__dirname, '..', 'skills', 'erase-person-data', 'SKILL.md'), 'utf8');
+  assert.match(skill, /before each `repeat_write`, write in the chat the list with the full ids/);
+});
+
 test('two with the same name are told apart by their ids, and one without a name shows its whole id', async () => {
   const names = ['Ana', 'Ana', undefined];
   const fetch = async (url) => { const n = Number(url.at(-1)); return n === 3 ? reply(503, {})() : reply(200, { check_id: checkId(n), first_name: names[n] })(); };
   const message = await formOfRepeat(again('delete_check', checks(3)), { fetch });
-  assert.ok(message.includes(`Check: "Ana" …000000; "Ana" …000001; ${checkId(2)}`) || message.includes(`"Ana" …000001;\n${checkId(2)}`), message);
+  assert.ok(message.includes(`Check: "Ana" …00000000; "Ana" …00000001;\n${checkId(2)}`), message);
   assert.ok((await formOfRepeat(again('delete_check', checks(4).slice(2)), { fetch })).replace(/\n/g, ' ').includes(`${checkId(3)} (not read)`));
 });
 

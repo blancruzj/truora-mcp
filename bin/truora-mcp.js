@@ -136,7 +136,7 @@ const LOCAL_TOOLS = [
     tool: { type: 'string', description: 'Name of the write to repeat' },
     calls: { type: 'array', items: { type: 'object' }, minItems: 2, maxItems: MOST_REPEATED, description: 'The arguments of each call, as that write takes them, in the order to send them' },
   }, ['tool', 'calls'],
-  `Sends several calls of one write of this server, 2 to ${MOST_REPEATED}, one by one and in order, with a single approval of the whole list. Use it instead of calling the same write many times. All are checked before the user is asked: with one wrong, none is sent. It stops at the first that fails, and says which were done, which failed and which were not sent. The user must see every call whole in the form, so fewer may fit: the answer then says how many. To check many people start a batch (create_batch) instead.`, {
+  `Sends several calls of one write of this server, 2 to ${MOST_REPEATED}, one by one and in order, with a single approval of the whole list. Use it instead of calling the same write many times. All are checked before the user is asked: with one wrong, none is sent. It stops at the first that fails, and says which were done, which failed and which were not sent. The form shows whole every value that is sent, so fewer may fit: the answer then says how many. It cuts names and ids short, so first show the user in the chat, in this same answer, a list with the full name and id of what each call acts on. Not for update_flow, whose own form says what it takes away. To check many people start a batch (create_batch) instead.`, {
     repeats: true,
     asking: { all: 'Runs only after the user approves the whole list, in one form.', destructive: 'Asks the user, once for the whole list, when the write it repeats asks.' },
     form: { title: 'Send all these calls to Truora', yes: 'Yes sends all of them. No, or no answer, sends none.', does: 'send them all' },
@@ -449,6 +449,8 @@ function callIn(args, target, found) {
     called: target.called,
     about: found.name || (found.facts ? target.id : `${target.id} (not read)`),
     id: target.id,
+    name: found.named,
+    note: found.facts ? '' : ' (not read)',
     parts: [...Object.entries(found.facts ?? {}).map(([name, text]) => ({ name: `its ${name}`, at: ['found', name], read: true, text, same: text })), ...parts],
   };
 }
@@ -687,6 +689,7 @@ function createServer({
         const told = Object.values(facts);
         return {
           name: name ? quoted(name) : '',
+          named: name,
           facts,
           said: `${target.called} ${name ? quoted(name) : target.id}${told.length > 0 ? ` (${told.join(', ')})` : ''}`,
           now: recordIn(body, target),

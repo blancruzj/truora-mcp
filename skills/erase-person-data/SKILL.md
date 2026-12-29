@@ -34,7 +34,7 @@ Use `repeat_write`, one for each kind, so that the user approves whole lists and
 3. `delete_check`
 4. `delete_process`
 
-The form must show every id whole, so about five fit in each. If one fails, the rest of its list is not sent: read which were done, take out the one that failed, and go on with the others.
+The form shows only the end of each id, so that about fifteen fit in it: before each `repeat_write`, write in the chat the list with the full ids it is going to delete. If one fails, the rest of its list is not sent: read which were done, take out the one that failed, and go on with the others.
 
 Then check each one by its id, with `get_validation`, `get_enrollment`, `get_check` and `get_process`: it must not be there any more. Do not check with a search or a list, which take a while to catch up and still show what was deleted.
 
