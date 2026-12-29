@@ -436,7 +436,7 @@ function summaryOf(op, args, target, found, now) {
 
 // One call of several as their form tells it (../lib/repeat.js): what it acts on, by the name that
 // `found` has for it, how that stands, and every field, each with its place in the call (`at`).
-function callIn(args, target, found, standing) {
+function callIn(args, target, found) {
   const { body, ...others } = args;
   const aboutTarget = ([name, value]) => target && name === target.name && value === target.id;
   const parts = [
@@ -445,12 +445,11 @@ function callIn(args, target, found, standing) {
       .flatMap(([name, value]) => partsOf({ [name]: value }, Object.hasOwn(others, name) ? 'body.' : '', ['body'])),
   ];
   if (!target) return { parts };
-  const facts = standing ? Object.entries(found.facts ?? {}) : [];
   return {
     called: target.called,
     about: found.name || (found.facts ? target.id : `${target.id} (not read)`),
     id: target.id,
-    parts: [...facts.map(([name, text]) => ({ name: `its ${name}`, at: ['found', name], text, same: text })), ...parts],
+    parts: [...Object.entries(found.facts ?? {}).map(([name, text]) => ({ name: `its ${name}`, at: ['found', name], read: true, text, same: text })), ...parts],
   };
 }
 
@@ -899,11 +898,7 @@ function createServer({
           op.destructive ? 'DESTRUCTIVE.' : '', op.billed ? 'Billed.' : '', op.notifies ? 'Messages people.' : '',
         ].filter(Boolean);
         const head = (many) => [`Send ${many} × ${op.name} to Truora, on your live account?`, ...means];
-        const form = (standing) => formOfMany(head, calls.map((one, i) => callIn(one, targets[i], found[i], standing)));
-        // Many records of Truora have no name, and its ids are long. When how each stands leaves no
-        // room for all the calls, the calls are what the user needs to see.
-        const whole = form(true);
-        const { message, fits, alike, twice } = whole.message || whole.twice ? whole : form(false);
+        const { message, fits, alike, twice } = formOfMany(head, calls.map((one, i) => callIn(one, targets[i], found[i])));
         if (message) return message;
         if (twice) return { wrong: wrongly(`two different fields would read as '${twice}' in the form, so the user could not tell which one is sent: take out the one that ${op.name} does not take, or send each call on its own`) };
         if (alike) return { wrong: wrongly(`calls ${alike[0] + 1} and ${alike[1] + 1} would read the same in the form, so the user could not tell them apart: send one of them on its own`) };

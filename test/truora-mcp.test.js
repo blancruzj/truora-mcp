@@ -2404,6 +2404,32 @@ test('a write whose body stands for the whole record is not repeated, at any lev
   }
 });
 
+// The message as one text whatever row each part is in: a value longer than a row goes on in the next.
+const inFour = (message) => { const rows = message.split('\n'); assert.ok(rows.length <= 4 && rows.every((row) => [...row].length <= 74), message); return message; };
+
+test('a value that is sent is shown whole, in two rows when it takes them', async () => {
+  const description = 'Tells the CRM of the branch in Mérida that somebody has finished, whatever the result was.';
+  const rules = inFour(await formOfRepeat(again('create_rule', ['Alta', 'Baja'].map((name) => ({ body: { name, description } })))));
+  assert.ok(rules.replace(/\n/g, ' ').includes(`description "${description}"`), rules);
+  // An address has no spaces to go on at.
+  const url = `https://hooks.example.com/truora/production/${'branch-of-the-south-east/'.repeat(2)}events`;
+  const actions = ['CRM', 'Billing'].map((name) => ({ rule_id: 'RUL1', body: { name, type: 'http_request', config: { url } } }));
+  const hooks = inFour(await formOfRepeat(again('create_rule_action', actions.map((one, i) => ({ ...one, rule_id: `RUL${i}` }))), { fetch: async (at) => reply(200, { rule_id: at.split('/').at(-1), name: `Rule ${at.at(-1)}` })() }));
+  assert.ok(hooks.replace(/\n/g, '').includes(`config.url "${url}"`), hooks);
+});
+
+test('when a value does not fit whole beside so many calls, fewer calls fit; none is ever cut', async () => {
+  const { server, out } = modernServer({ fetch: repeatFetch([], refuse) });
+  const description = 'Tells the CRM of the branch about it. '.repeat(3).trim();
+  const calls = Array.from({ length: 20 }, (_, i) => ({ body: { name: `Rule ${i}`, description } }));
+  const fits = Number(text(await modernTool(server, 'repeat_write', again('create_rule', calls))).match(/only the first (\d+) fit/)[1]);
+  assert.ok(fits > 1 && fits < 20, String(fits));
+  assert.ok(inFour(await formOfRepeat(again('create_rule', calls.slice(0, fits)))).replace(/\n/g, ' ').includes(description));
+  const long = await modernTool(server, 'repeat_write', again('create_rule', calls.map(({ body }) => ({ body: { ...body, description: 'word '.repeat(80) } }))));
+  assert.match(text(long), /send them one at a time with create_rule/);
+  assert.deepEqual(out, []);
+});
+
 test('two with the same name are told apart by their ids, and one without a name shows its whole id', async () => {
   const names = ['Ana', 'Ana', undefined];
   const fetch = async (url) => { const n = Number(url.at(-1)); return n === 3 ? reply(503, {})() : reply(200, { check_id: checkId(n), first_name: names[n] })(); };

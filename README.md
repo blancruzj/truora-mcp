@@ -284,12 +284,17 @@ Check: "Ana Lima"; "Beto Ruiz"; "Carla Soto"; "Diego Paz"
 In all: its type person, its country MX, its status completed
 ```
 
-Nothing in it is folded away or counted as "more": when the calls do not fit, nothing is asked and the agent is
-told how many do (five, for records that have no name and show their whole id). Your approval is for that very
-list, once. The calls go one by one, in order, each with the copy it keeps and its own line in the log, and stop
-at the first that fails; the agent is told which were done, which failed (or may have arrived without an answer)
-and which were not sent. It is off with the writes, and asks when the write it repeats asks. It does not take
-`update_flow`, whose body stands for the whole flow: what it leaves out is lost, and only its own form says it.
+Nothing in it is folded away or counted as "more". Every value that is sent shows whole, in two lines when it
+takes them, and only a secret is not shown. How each thing stands (its type, country and status) was read and is
+not sent: without room for it, it is what goes first. When the calls do not fit, nothing is asked and the agent
+is told how many do (five, for records that have no name and show their whole id). Two fields that would read
+the same are refused, since you could not tell which one is sent.
+
+Your approval is for that very list, once. The calls go one by one, in order, each with the copy it keeps and its
+own line in the log, and stop at the first that fails; the agent is told which were done, which failed (or may
+have arrived without an answer) and which were not sent. It is off with the writes, and asks when the write it
+repeats asks. It does not take `update_flow`, whose body stands for the whole flow: what it leaves out is lost,
+and only its own form says it.
 
 **What takes a while.** A client that follows MCP tasks (Claude Code 2.1.304 or newer) gets a task for a
 background check, a batch, a batch's report, the PDF of a check, and the PDF or the recordings of a process that
