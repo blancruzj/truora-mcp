@@ -3,16 +3,17 @@
 An unofficial [MCP](https://modelcontextprotocol.io) server for the [Truora](https://www.truora.com) API, built
 for working with an AI agent without handing it the personal data of the people you verify:
 
-- **177 tools**: 84 reads and 93 writes over Truora's API (Digital Identity flows and processes, background
+- **178 tools**: 84 reads and 94 writes over Truora's API (Digital Identity flows and processes, background
   checks, rules and their webhook actions, users and roles, WhatsApp, customers and the Validator Suite).
 - **Writes are off by default.** Until you start the server with `TRUORA_ALLOW_WRITES=1` it offers the reads
   only, and refuses a write if one is called anyway.
 - **Reads run freely, writes ask first, in four lines.** With writes on, the server shows you a short form
   before each one, in Claude Code, VS Code, Cursor or any client with MCP forms (elicitation), and sends
-  nothing to Truora unless you accept. [Three levels](#how-much-it-asks) say how much it asks.
+  nothing to Truora unless you accept. [Three levels](#how-much-it-asks) say how much it asks. Up to 20 calls of
+  the same write go in one form that shows every one of them.
 - **Skills included.** The server brings its own instructions for whole jobs (running a background check,
-  changing an identity flow, finding out why a process failed), which Claude Code and other clients load when
-  the task calls for them. See [Skills](#skills).
+  changing an identity flow, finding out why a process failed, managing webhooks, erasing a person's data), which
+  Claude Code and other clients load when the task calls for them. See [Skills](#skills).
 - **Long work in the background.** A check, a batch, a report or a PDF becomes an MCP task: you keep working
   and the agent gets the result when Truora finishes.
 - **A copy before each change.** Before a write changes or deletes a flow, a rule, an action or another
@@ -74,7 +75,7 @@ Pick one:
   such a command stays in the sandbox of step 3, which keeps shell commands away from Truora's API (see
   [Limits](#limits)).
 - **From npm** (recommended). Nothing to download by hand: Claude Code starts the server with
-  `npx -y truora-mcp@1.2.0`, which fetches that exact version the first time and reuses it after that.
+  `npx -y truora-mcp@1.3.0`, which fetches that exact version the first time and reuses it after that.
   The version is pinned on purpose: a new release runs only when you change the number. Versions published
   by this repository's [`publish`](.github/workflows/publish.yml) workflow are built by GitHub Actions, carry
   npm provenance, and go live on [npm](https://www.npmjs.com/package/truora-mcp) only after the maintainer
@@ -103,7 +104,7 @@ Pick one:
   ```
 
   Then, in the commands below, use `node ~/truora-mcp/bin/truora-mcp.js` in place of
-  `npx -y truora-mcp@1.2.0`.
+  `npx -y truora-mcp@1.3.0`.
 
 ## Setup
 
@@ -126,13 +127,13 @@ One server, named `truora` (the permission rules below use that name):
 
 ```sh
 # Reads only, with the key in the Keychain (macOS)
-claude mcp add --scope user truora -- npx -y truora-mcp@1.2.0
+claude mcp add --scope user truora -- npx -y truora-mcp@1.3.0
 
 # Reads only, with the key in a variable (any system). Claude Code keeps it in ~/.claude.json.
-claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.2.0
+claude mcp add --scope user truora -e TRUORA_API_KEY=your-key -- npx -y truora-mcp@1.3.0
 
 # Writes on: each write still asks before it runs
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.2.0
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -- npx -y truora-mcp@1.3.0
 ```
 
 To turn writes on or off later, remove the server (`claude mcp remove --scope user truora`) and add it again
@@ -171,7 +172,7 @@ and the temporary one, and a host it has not reached before asks once per sessio
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `TRUORA_API_KEY` | not set | The API key. When it is not set, on macOS the server reads the Keychain item `truora-mcp`; elsewhere a tool call answers with how to set the key. |
-| `TRUORA_ALLOW_WRITES` | not set (writes off) | `1` offers the 93 writes, each asking before it runs. Any other value leaves writes off. |
+| `TRUORA_ALLOW_WRITES` | not set (writes off) | `1` offers the 94 writes, each asking before it runs. Any other value leaves writes off. |
 | `TRUORA_APPROVAL` | `all` | Which writes ask you first: `all`, `destructive` or `none`. See [How much it asks](#how-much-it-asks). |
 | `XDG_STATE_HOME` | `~/.local/state` | When set to an absolute path, the log goes to `$XDG_STATE_HOME/truora-mcp/`. |
 
@@ -186,7 +187,7 @@ With writes on, `TRUORA_APPROVAL` says which ones ask you first:
 | `none` | Nothing |
 
 ```sh
-claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -e TRUORA_APPROVAL=destructive -- npx -y truora-mcp@1.2.0
+claude mcp add --scope user truora -e TRUORA_ALLOW_WRITES=1 -e TRUORA_APPROVAL=destructive -- npx -y truora-mcp@1.3.0
 ```
 
 The server reads it once, when it starts. With the plugin, set it in the environment Claude Code starts in. No
@@ -212,6 +213,8 @@ see them, such as `/truora:run-background-check`, or ask for the job and Claude 
 | `run-background-check` | Checking a person, a company or a vehicle, one or a spreadsheet of them, and reading the score |
 | `build-identity-flow` | Changing a Digital Identity flow in a draft, trying it, publishing it and going back |
 | `investigate-identity-process` | Finding out why a person could not verify their identity, and what to do next |
+| `manage-webhooks` | Telling another system about Truora's events: creating, moving and turning off rules and their actions |
+| `erase-person-data` | Deleting what Truora holds about one person, and saying what could not be deleted |
 
 They are the files of [`skills/`](skills), the same for every user. They only tell the agent how to use the
 tools: every write they lead to still asks as above. Before Claude loads one by itself it may ask you; **Allow
@@ -261,13 +264,43 @@ enrollments…) have no copy.
 | Contacts | 3 | 4 | `list_contacts`, `create_contact`, `update_contact` |
 | Customers | 11 | 6 | `list_customers`, `list_customer_transactions`, `create_segment` |
 | Validator Suite | 11 | 9 | `get_validation`, `create_validation`, `update_validator_config` |
-| **Total** | **84** | **93** | |
+| This server's own | 0 | 1 | `repeat_write` |
+| **Total** | **84** | **94** | |
 
 A read is named `get_…` or `list_…` and is a `GET`; a write is named for what it does, starting with a verb.
 [`lib/operations.js`](lib/operations.js) lists every request with its host, path and what it takes, and says
 what was left out on purpose and why. A write takes the request's body as `body` and sends it to Truora as it
 is (as JSON, or form-encoded where Truora expects a form), so every option in Truora's documentation is
 available. A list whose items are long shows each item's own fields and names the read that gives one whole.
+
+**Several calls of the same write** need one approval instead of one each: `repeat_write` takes the name of a write
+and 2 to 20 calls of it. Every call is checked before you are asked, and one that is wrong stops them all. The
+form shows, in its four lines, how many there are, that they go to your live account, whether they delete, cost or
+message someone, what each one changes, and once what they have in common:
+
+```
+Send 4 × delete_check to Truora, on your live account? DESTRUCTIVE.
+Check: "Ana Lima"; "Beto Ruiz"; "Carla Soto"; "Diego Paz"
+In all: its type person, its country MX, its status completed
+```
+
+Nothing in it is folded away or counted as "more". Every value that is sent shows whole, in two lines when it
+takes them, and only a secret is not shown. How each thing stands (its type, country and status) was read and is
+not sent: without room for it, it is what goes first. When the calls do not fit, nothing is asked and the agent
+is told how many do. Two fields that would read the same are refused, since you could not tell which one is
+sent.
+
+Your approval is for that very list, once. The calls go one by one, in order, each with the copy it keeps and
+its own line in the log, and stop at the first that fails or whose answer the log could not keep; the agent is
+told which were done, which failed (or may have arrived without an answer) and which were not sent. It is off
+with the writes, and asks when the write it repeats asks. It does not take `update_flow`, whose body stands for
+the whole flow: what it leaves out is lost, and only its own form says it.
+
+What the calls act on is there by its whole name while it fits. When it does not, what the names share is said
+once and each shows what follows, cut short and never so short that two read the same: `Document "Package A…":
+3520079…; 3520080…`. A record without a name shows its id, or else the last eight characters of it. The agent is
+asked to show you before, in the chat, the list with the full names and ids. Fifteen records without a name fit
+in a form.
 
 **What takes a while.** A client that follows MCP tasks (Claude Code 2.1.304 or newer) gets a task for a
 background check, a batch, a batch's report, the PDF of a check, and the PDF or the recordings of a process that
@@ -282,14 +315,17 @@ answer at once, as before, and asks again with the read.
 - **Configuration** (flows, rules and their actions, roles, the settings of checks and validators, WhatsApp
   lines and templates) is shown whole, links included, so it can be read, changed and sent back. Keys,
   tokens, passwords, secrets, credentials and request headers are hidden. A CURP, an RFC or an IP address
-  written in it is still masked.
+  written in it is still masked. After `update_rule_action` the agent is told whether the `signing_key` of that
+  webhook changed, by the copy from before and the answer, or that it is not known; never the key.
 - **A record** (a process, a validation, an enrollment, a check, a customer, a user) shows only the keys the
   filter lists: ids, states and their reasons, steps, retries, scores, dates, and who it is about by name and
   email. Any other key keeps its name and shows `[hidden]`, so a field Truora adds later is hidden until
   someone lists it. CURP and RFC (also when written inside a text), dates of birth, addresses, photos, videos
   and file links, IP addresses, devices and location, what a person answered in a step and what a background
   check found are hidden; a phone shows its last 4 digits.
-- Errors go through the same filter; their messages stay readable.
+- Errors go through the same filter; their messages stay readable. To one that names a permission the key lacks
+  (403) the server adds where that is changed, how to see the permissions the key has, and that calling again is
+  no use. It hides no tool for it: Truora's list of a key's permissions can leave out some that work.
 
 Known gaps: a name, an email and a document number are shown, since they are what one debugs with. A phone
 number, an address or a date of birth written inside free text (a name, a message, a setting) is not masked.
@@ -304,8 +340,18 @@ default `~/.local/state/truora-mcp/`):
 - the copy taken before a change is a line of its own, written before the change is sent;
 - folders `0700`, files `0600`.
 
-The answer the agent gets names the log entry's id, never the folder. The `Read` deny rule keeps Claude Code's
-file tools out of it, and the sandbox's `denyRead` closes it to every program a shell command starts.
+The answer the agent gets names the log entry's id, never the folder. To read an entry whole, run this in your
+own terminal with that id:
+
+```sh
+npx -y truora-mcp@1.3.0 log 0a1b2c3d
+```
+
+It prints only to a terminal, so a command the agent runs, whose output goes to the agent, gets nothing. That
+is a brake and not a barrier (see [Limits](#limits)). A file kept beside the entry is named in it, not printed.
+
+The `Read` deny rule keeps Claude Code's file tools out of the log, and the sandbox's `denyRead` closes it to
+every program a shell command starts.
 
 ## Limits
 
@@ -319,6 +365,8 @@ They do not stop:
 - **A command you let out of the sandbox.** When a command fails inside it, Claude can ask to run it
   unsandboxed ("Bash command (unsandboxed)"); if you approve, it runs without these limits.
   `"allowUnsandboxedCommands": false` takes that option away.
+- **A made-up terminal.** `truora-mcp log` prints a whole entry only to a terminal, and outside the sandbox a
+  program can pretend to be one. Inside it, the command cannot read the log folder.
 - **Code that runs outside the sandbox,** such as MCP servers and hooks. An agent you let edit their files
   can change what they do. An `Elicitation` hook, for one, can answer this server's forms for you.
 
@@ -339,7 +387,8 @@ depends on the client:
   allow", an allowlist) does not skip it. While the form waits, the server tells the client every 10 seconds that
   the call is alive, so it is not dropped after a minute.
 - **A Claude Code too old to show forms** asks with its own prompt, because the write carries the
-  `anthropic/requiresUserInteraction` mark.
+  `anthropic/requiresUserInteraction` mark. It is not offered `repeat_write` for writes that ask, since only the
+  server's form shows a list whole.
 - **Any other client** is offered the reads, and only the writes you chose not to be asked for.
 
 **MCP 2026-07-28.** A client that speaks the stateless revision of MCP sends its protocol version,
@@ -353,8 +402,8 @@ told that a write needs `elicitation` (error `-32021`). [Skills](#skills) and ta
 
 To add it to Cursor or VS Code in one click (each button adds the server, started from npm at this version):
 
-[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4yLjAiXX0%3D)
-[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.2.0%22%5D%7D)
+[![Install truora in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=truora&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInRydW9yYS1tY3BAMS4zLjAiXX0%3D)
+[![Install truora in VS Code](https://img.shields.io/badge/VS_Code-Install_truora-0098FF?style=flat-square)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22truora%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22truora-mcp%401.3.0%22%5D%7D)
 
 - **The key.** The buttons put none in the client's settings. On macOS the server reads it from the
   Keychain ([step 1](#1-give-it-your-key)); elsewhere, add `TRUORA_API_KEY` to the server's `env` after
@@ -382,6 +431,9 @@ npm test
 The tests never reach Truora or the Keychain: the server is built with stand-ins for both, and its log goes
 to a temporary folder.
 
+The [evals](evals/README.md) check with a real model that each tool, skill and task is used as it should.
+A pull request runs those of what it changes for the model, and a release runs them all.
+
 ### Releasing
 
 1. In a pull request, set the new version in `package.json`, in `server.json` (twice), in
@@ -389,9 +441,12 @@ to a temporary folder.
    `mcp.json` (the `npx` command, which Cursor's and VS Code's plugins start), in the README's `npx`
    commands and in its install buttons (the failing test prints the links for the new version). The tests
    fail until all of them agree.
-2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.2.0`.
-3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
-   tests and stages the version on npm through npm's trusted publishing (no token).
+2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.3.0`.
+3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs every
+   eval and the tests, and stages the version on npm through npm's trusted publishing (no token). The evals
+   need the repository's secret `ANTHROPIC_API_KEY`, a key of the [Claude Console](https://platform.claude.com)
+   with credit: without it nothing is staged. If an eval fails nothing is staged either; running the job
+   again plays only what had not passed.
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
    then does it go live, and the workflow lists it in the
    [MCP Registry](https://registry.modelcontextprotocol.io). It waits an hour for the approval; after

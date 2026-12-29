@@ -1,0 +1,56 @@
+name: evals
+
+# In a pull request, the evals of what changed for the model (evals/README.md): the descriptions of
+# the tools, the skills, the cases themselves or the model. With nothing of that changed it passes
+# at once and asks nobody.
+#
+# It needs the secret ANTHROPIC_API_KEY, which GitHub does not give to a pull request from a fork.
+# There it fails when it has something to play, and a maintainer runs it from a branch of their own:
+# this never becomes a pull_request_target, which would hand the key to code nobody has read.
+on:
+  pull_request:
+
+# The last two are to ask how the evals of what is already merged ended (evals/known.js).
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: evals-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The merge commit and the two it joins: the first is the branch the pull request goes to.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: What has already passed in the branch it goes to
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          node evals/known.js "$RUNNER_TEMP/base" "$(git rev-parse HEAD^1)" > "$RUNNER_TEMP/known.json"
+      # What passed in an earlier push of this pull request is not played again.
+      - uses: actions/cache/restore@v5
+        with:
+          path: evals/.out/passed.json
+          key: evals-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: evals-pr-${{ github.event.pull_request.number }}-
+      - run: npm run evals -- --changed --known "$RUNNER_TEMP/known.json"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/cache/save@v5
+        if: always() && hashFiles('evals/.out/passed.json') != ''
+        with:
+          path: evals/.out/passed.json
+          key: evals-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}

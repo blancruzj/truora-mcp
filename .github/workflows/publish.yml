@@ -1,9 +1,9 @@
 name: publish
 
 # A release published on GitHub stages its version on npm through npm's trusted publishing (OIDC,
-# no token; npm adds provenance on its own). The version goes live only when the maintainer
-# approves it on npmjs.com with 2FA; then it is listed in the MCP Registry, logged in through
-# GitHub's OIDC.
+# no token; npm adds provenance on its own), once every eval has passed. The version goes live only
+# when the maintainer approves it on npmjs.com with 2FA; then it is listed in the MCP Registry,
+# logged in through GitHub's OIDC.
 on:
   release:
     types: [published]
@@ -12,7 +12,40 @@ permissions:
   contents: read
 
 jobs:
+  # Every eval (evals/README.md). This job has the key of the model and cannot publish; the one that
+  # publishes does not have it.
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: The release tag is the package's version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          want="v$(node -p 'require("./package.json").version')"
+          [ "$TAG" = "$want" ] || { echo "the release tag is $TAG, package.json says $want"; exit 1; }
+      # What passed in an earlier attempt of this release is not played again.
+      - uses: actions/cache/restore@v5
+        with:
+          path: evals/.out/passed.json
+          key: evals-${{ github.event.release.tag_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: evals-${{ github.event.release.tag_name }}-
+      - run: npm run evals -- --all
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/cache/save@v5
+        if: always() && hashFiles('evals/.out/passed.json') != ''
+        with:
+          path: evals/.out/passed.json
+          key: evals-${{ github.event.release.tag_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+
   npm:
+    needs: evals
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,12 +57,6 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
-      - name: The release tag is the package's version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          want="v$(node -p 'require("./package.json").version')"
-          [ "$TAG" = "$want" ] || { echo "the release tag is $TAG, package.json says $want"; exit 1; }
       - name: npm can stage (11.15.0 or newer)
         run: |
           v="$(npm --version)"
