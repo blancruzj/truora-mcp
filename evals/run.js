@@ -20,8 +20,6 @@ const { play } = require('./lib/play.js');
 const { choose, marked, remembered, settle } = require('./lib/plan.js');
 const config = require('./config.json');
 
-const OUT = path.join(__dirname, '.out');
-const PASSED = path.join(OUT, 'passed.json');
 const readList = (file) => {
   try {
     const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -43,7 +41,7 @@ function modeOf(args) {
 
 const dollars = (usd) => `$${usd.toFixed(2)}`;
 // What the run says at its end, in Markdown: it goes to the page of the check too.
-function reportOf({ mode, results, total, skipped, spent, minutes }) {
+function reportOf({ mode, results, total, skipped, spent, minutes, model = config.model, effort = config.effort }) {
   const failed = results.filter((result) => !result.passed);
   const unsteady = results.filter((result) => result.unsteady);
   const plays = results.reduce((sum, result) => sum + result.tries.length, 0);
@@ -54,7 +52,7 @@ function reportOf({ mode, results, total, skipped, spent, minutes }) {
   return [
     `## Evals (${mode}): ${failed.length === 0 && skipped === 0 ? 'passed' : 'FAILED'}`,
     '',
-    `${results.length - failed.length} of ${results.length} cases passed, of the ${total} there are, in ${plays} plays with ${config.model} at ${config.effort} effort. ${dollars(spent.usd)} spent in ${spent.requests} requests and ${minutes.toFixed(1)} minutes: $${(plays ? spent.usd / plays : 0).toFixed(3)} a play.`,
+    `${results.length - failed.length} of ${results.length} cases passed, of the ${total} there are, in ${plays} plays with ${model} at ${effort} effort. ${dollars(spent.usd)} spent in ${spent.requests} requests and ${minutes.toFixed(1)} minutes: $${(plays ? spent.usd / plays : 0).toFixed(3)} a play.`,
     `Tokens: ${spent.input} read whole, ${spent.cacheRead} from the cache, ${spent.cacheWrite} written to it, ${spent.output} answered.`,
     ...(skipped > 0 ? ['', `**${skipped} cases were not played: the run reached the most it may spend.**`] : []),
     ...(failed.length > 0 ? ['', '### Failed', ...failed.map(row)] : []),
@@ -62,30 +60,36 @@ function reportOf({ mode, results, total, skipped, spent, minutes }) {
   ].join('\n');
 }
 
-async function main(args) {
+// The program: its answer is the code it ends with. What it works with can be given, to try it: the
+// server and its cases, the settings, who is asked, the key, the folder of what it writes, the page
+// of the check, and where it prints.
+async function main(args, {
+  world: given, cases: some, config: settings = config, fetch, key = process.env.ANTHROPIC_API_KEY, out = path.join(__dirname, '.out'),
+  summary = process.env.GITHUB_STEP_SUMMARY, print = (text) => process.stdout.write(text),
+} = {}) {
   const asked = modeOf(args);
   if (!asked) {
     process.stderr.write('usage: node evals/run.js --all | --changed [--known FILE] | --sample N | --only TEXT | --digests\n');
     return 2;
   }
-  const world = await require('./world.js').world();
-  const cases = marked(require('./cases').cases, world, config);
+  const world = given ?? await require('./world.js').world();
+  const cases = marked(some ?? require('./cases').cases, world, settings);
   if (asked.mode === 'digests') {
-    process.stdout.write(`${JSON.stringify(cases.map((one) => one.digest))}\n`);
+    print(`${JSON.stringify(cases.map((one) => one.digest))}\n`);
     return 0;
   }
-  const known = new Set([...readList(PASSED), ...(asked.knownFile ? readList(asked.knownFile) : [])]);
+  const passedFile = path.join(out, 'passed.json');
+  const known = new Set([...readList(passedFile), ...(asked.knownFile ? readList(asked.knownFile) : [])]);
   const chosen = choose(cases, { ...asked, known });
   if (chosen.length === 0) {
-    process.stdout.write(asked.mode === 'only' ? `No eval has '${asked.only}' in its id.\n` : 'Nothing that the model sees has changed since its evals passed: none to run.\n');
+    print(asked.mode === 'only' ? `No eval has '${asked.only}' in its id.\n` : 'Nothing that the model sees has changed since its evals passed: none to run.\n');
     return 0;
   }
-  const key = process.env.ANTHROPIC_API_KEY;
   if (!key) {
     process.stderr.write('ANTHROPIC_API_KEY is not set, so the evals cannot run. A pull request from a fork does not get it: a maintainer runs them from a branch of this repository.\n');
     return 1;
   }
-  const claude = newClaude({ ...config, key, most: config.mostUsd[asked.mode === 'all' ? 'all' : 'changed'] });
+  const claude = newClaude({ ...settings, key, most: settings.mostUsd[asked.mode === 'all' ? 'all' : 'changed'], fetch });
   const from = Date.now();
   let skipped = 0;
   const once = async (one) => {
@@ -99,7 +103,7 @@ async function main(args) {
   const settled = async (one) => {
     try {
       const result = await settle(one, once);
-      if (!result.passed || result.unsteady) process.stdout.write(`${result.passed ? 'unsteady' : 'FAILED'} ${one.id}: ${result.tries.find((one_) => one_.kind !== 'pass').kind}\n`);
+      if (!result.passed || result.unsteady) print(`${result.passed ? 'unsteady' : 'FAILED'} ${one.id}: ${result.tries.find((one_) => one_.kind !== 'pass').kind}\n`);
       return result;
     } catch (error) {
       if (!(error instanceof SpentAll)) throw error;
@@ -110,17 +114,17 @@ async function main(args) {
   // The first of each kind goes alone, so that the others find its tools in the cache.
   const heads = [...new Map(chosen.map((one) => [one.kind === 'skill', one])).values()];
   const rest = chosen.filter((one) => !heads.includes(one));
-  const results = [...await pooled(heads, 2, settled), ...await pooled(rest, config.atOnce, settled)].filter(Boolean);
+  const results = [...await pooled(heads, 2, settled), ...await pooled(rest, settings.atOnce, settled)].filter(Boolean);
 
-  const report = reportOf({ mode: asked.mode, results, total: cases.length, skipped, spent: claude.spent(), minutes: (Date.now() - from) / 60000 });
-  process.stdout.write(`\n${report}\n`);
-  fs.mkdirSync(OUT, { recursive: true });
-  fs.writeFileSync(path.join(OUT, 'report.md'), `${report}\n`);
-  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
+  const report = reportOf({ mode: asked.mode, results, total: cases.length, skipped, spent: claude.spent(), minutes: (Date.now() - from) / 60000, model: settings.model, effort: settings.effort });
+  print(`\n${report}\n`);
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, 'report.md'), `${report}\n`);
+  if (summary) fs.appendFileSync(summary, `${report}\n`);
   const good = results.length > 0 && skipped === 0 && results.every((result) => result.passed);
   // What passed is not played again until something about it changes.
   const passed = [...known, ...results.filter((result) => result.passed).map((result) => remembered(result.one, asked.mode))];
-  fs.writeFileSync(PASSED, JSON.stringify([...new Set(passed)]));
+  fs.writeFileSync(passedFile, JSON.stringify([...new Set(passed)]));
   return good ? 0 : 1;
 }
 

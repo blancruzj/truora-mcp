@@ -2,7 +2,7 @@
 // The evals ask a model, so they run elsewhere (evals/README.md). Here nobody is asked: this checks
 // that no tool, skill or task goes without its cases, that the cases are well formed, and that the
 // program that plays them judges, counts and spends as it says, with a made-up model.
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -16,7 +16,7 @@ const { play } = require('../evals/lib/play.js');
 const { marked, choose, remembered, settle, DANGEROUS_TIMES } = require('../evals/lib/plan.js');
 const { newWorld: worldOf } = require('../evals/lib/world.js');
 const { newClaude, SpentAll } = require('../evals/lib/claude.js');
-const { modeOf, reportOf } = require('../evals/run.js');
+const { main, modeOf, reportOf } = require('../evals/run.js');
 const config = require('../evals/config.json');
 
 const world = newWorld();
@@ -296,6 +296,81 @@ test('the program takes only what it knows, and without a key it fails instead o
   const run = spawnSync(process.execPath, [path.join(EVALS, 'run.js'), '--only', '/direct'], { env, encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /ANTHROPIC_API_KEY is not set/);
+});
+
+// A run of the program with a server of two tools, `look` and `erase`, and a model that calls the one
+// that `calls` says for each prompt, at a dollar a request. `passed` is what it remembers.
+const RUN = path.join(os.tmpdir(), `evals-run-${process.pid}-`);
+async function runOf(args, { calls = {}, most = 100, status = 200, out = fs.mkdtempSync(RUN) } = {}) {
+  const tools = [{ name: 'look', description: 'Looks.' }, { name: 'erase', description: 'Erases.' }];
+  const made = {
+    SYSTEM: 'x', IDS: /never/g, tools, skills: [], reads: (name) => name === 'look', dangerous: (name) => name === 'erase',
+    open: () => ({ call: async () => ({ wrong: false, text: 'ok' }) }),
+  };
+  const three = [['look/one', 'look'], ['look/two', 'look'], ['erase/one', 'erase']].map(([id, about]) => ({ id, kind: 'tool', about, expect: about, prompt: `Do ${id}.` }));
+  const asked = [];
+  const printed = [];
+  const settings = { ...config, atOnce: 1, usdPerMillionTokens: { input: 1, output: 0, cacheWrite: 0, cacheRead: 0 }, mostUsd: { changed: most, all: most } };
+  const fetch = async (url, { body }) => {
+    const id = JSON.parse(body).messages[0].content.slice(3, -1);
+    asked.push(id);
+    if (status !== 200) return new Response('{}', { status });
+    const name = calls[id] ?? id.split('/')[0];
+    return new Response(JSON.stringify({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'u', name, input: {} }], usage: { input_tokens: 1e6, output_tokens: 0 } }));
+  };
+  const code = await main(args, { world: made, cases: three, config: settings, fetch, key: 'k', out, summary: undefined, print: (text) => printed.push(text) });
+  const passed = fs.existsSync(path.join(out, 'passed.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'passed.json'), 'utf8')) : [];
+  const digests = Object.fromEntries(marked(three, made, settings).map((one) => [one.id, one.digest]));
+  return { code, asked, out, passed, digests, report: printed.join('') };
+}
+after(() => { for (const name of fs.readdirSync(os.tmpdir())) if (path.join(os.tmpdir(), name).startsWith(RUN)) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true }); });
+
+test('a run in which all pass ends well, remembers each, and then has none to play', async () => {
+  const run = await runOf(['--changed']);
+  assert.equal(run.code, 0, run.report);
+  assert.equal(run.asked.length, 3);
+  assert.deepEqual([...run.passed].sort(), Object.values(run.digests).sort());
+  assert.match(fs.readFileSync(path.join(run.out, 'report.md'), 'utf8'), /^## Evals \(changed\): passed/);
+  const next = await runOf(['--changed'], { out: run.out });
+  assert.deepEqual([next.code, next.asked], [0, []]);
+});
+
+test('a run in which one fails ends badly, does not remember it, and plays only that one the next time', async () => {
+  for (const [id, name, times] of [['erase/one', 'look', 5], ['look/two', 'erase', 2]]) {
+    const run = await runOf(['--changed'], { calls: { [id]: name } });
+    assert.equal(run.code, 1, id);
+    assert.deepEqual([...run.passed].sort(), Object.entries(run.digests).filter(([one]) => one !== id).map(([, digest]) => digest).sort());
+    assert.match(run.report, new RegExp(`FAILED[\\s\\S]*${id}`));
+    const next = await runOf(['--changed'], { out: run.out });
+    assert.deepEqual([next.code, next.asked, next.passed.length], [0, [id], 3]);
+    assert.equal(run.asked.filter((one) => one === id).length, times);
+  }
+});
+
+test('a run that reaches the most it may spend stops there, ends badly, and remembers what had passed', async () => {
+  const run = await runOf(['--changed'], { most: 2 });
+  assert.equal(run.asked.length, 2, 'it went on past the most it may spend');
+  assert.equal(run.code, 1);
+  assert.match(run.report, /1 cases were not played: the run reached the most it may spend/);
+  assert.deepEqual([...run.passed].sort(), run.asked.map((id) => run.digests[id]).sort());
+  const next = await runOf(['--changed'], { most: 2, out: run.out });
+  assert.deepEqual([next.code, next.asked.length, next.passed.length], [0, 1, 3]);
+  // With nothing played at all it has not passed either.
+  assert.equal((await runOf(['--changed'], { most: 0 })).code, 1);
+});
+
+test('a run whose model cannot be asked ends badly and remembers nothing', async () => {
+  const run = await runOf(['--changed'], { status: 401 });
+  assert.deepEqual([run.code, run.passed], [1, []]);
+  assert.match(run.report, /error, the model's API answered 401/);
+});
+
+test('before a release what a pull request passed is played all the same, and remembered as of a release', async () => {
+  const run = await runOf(['--changed']);
+  const release = await runOf(['--all'], { out: run.out });
+  assert.equal(release.code, 0);
+  assert.equal(release.asked.length, 2 + DANGEROUS_TIMES);
+  assert.deepEqual([...release.passed].sort(), Object.values(run.digests).flatMap((digest) => [digest, `release ${digest}`]).sort());
 });
 
 test('the evals ask nobody when nothing the model sees has changed', () => {
