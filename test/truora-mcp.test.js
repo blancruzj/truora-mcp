@@ -149,18 +149,12 @@ test('the table has 177 tools: 84 reads and 93 writes', () => {
 });
 
 for (const { file, settings: SETTINGS, prefix } of EXAMPLES) {
-  test(`in ${file} each verb a write starts with has an ask rule, and the reads have their allow rules`, () => {
+  // The server asks before a write, so the settings let every tool through to it: an ask rule would
+  // only add Claude Code's own, longer prompt before the form.
+  test(`${file} lets every tool of this server through, and has no ask rule`, () => {
     const { allow, ask } = SETTINGS.permissions;
-    assert.deepEqual([...allow].sort(), [`${prefix}get_*`, `${prefix}list_*`]);
-    for (const op of OPERATIONS.filter((candidate) => candidate.method !== 'GET')) {
-      const verb = op.name.split('_')[0];
-      assert.ok(ask.includes(`${prefix}${verb}_*`), `${op.name}: no ask rule for ${verb}_*`);
-    }
-    for (const rule of ask) {
-      assert.ok(rule.startsWith(prefix), `${rule} is not for this server`);
-      const verb = rule.slice(prefix.length, -2);
-      assert.ok(OPERATIONS.some((op) => op.method !== 'GET' && op.name.startsWith(`${verb}_`)), `${rule} asks for no tool`);
-    }
+    assert.deepEqual(allow, [`${prefix}*`]);
+    assert.equal(ask, undefined);
   });
 
   // Claude Code's Bash sandbox: no shell command, and no program one starts, reads the log or
@@ -205,7 +199,7 @@ test('the plugin starts this version from npm, with the key and the writes switc
   assert.deepEqual(Object.keys(manifest.mcpServers), ['truora']);
   const spec = manifest.mcpServers.truora;
   assert.deepEqual([spec.command, ...spec.args], ['npx', '-y', `${PACKAGE.name}@${PACKAGE.version}`]);
-  assert.deepEqual(spec.env, { TRUORA_API_KEY: '${TRUORA_API_KEY:-}', TRUORA_ALLOW_WRITES: '${TRUORA_ALLOW_WRITES:-}' });
+  assert.deepEqual(spec.env, { TRUORA_API_KEY: '${TRUORA_API_KEY:-}', TRUORA_ALLOW_WRITES: '${TRUORA_ALLOW_WRITES:-}', TRUORA_APPROVAL: '${TRUORA_APPROVAL:-}' });
 });
 
 // The README's one-click buttons for Cursor and VS Code carry the npx command inside the link,
@@ -420,7 +414,7 @@ test('to Claude Code, with writes on, every write carries the mark that makes it
 test('with writes on, a write called from another client is refused before the key or Truora', async () => {
   const r = await tool(quiet({ allowWrites: true }), 'delete_rule', { rule_id: RULE_ID });
   assert.equal(r.result.isError, true);
-  assert.match(text(r), /only to a client that has the user approve each such call: Claude Code, or a client that can show the user a form/);
+  assert.match(text(r), /must be approved by the user, so it is offered only to a client that can ask them/);
 });
 
 // ── The key: TRUORA_API_KEY first, then, on macOS, the Keychain item truora-mcp ─────────────
@@ -1025,7 +1019,7 @@ test('the real command, with no TRUORA_API_KEY and no Keychain item: it says how
 
 // The MCP Registry lists the server from server.json and proves the npm package is its own by
 // the mcpName in package.json; both follow each release.
-test('server.json describes this package, at its version, with its two variables', () => {
+test('server.json describes this package, at its version, with its three variables', () => {
   const server = JSON.parse(fs.readFileSync(path.join(ROOT, 'server.json'), 'utf8'));
   assert.match(server.$schema, /^https:\/\/static\.modelcontextprotocol\.io\/schemas\/\d{4}-\d{2}-\d{2}\/server\.schema\.json$/);
   assert.equal(server.name, PACKAGE.mcpName);
@@ -1039,7 +1033,7 @@ test('server.json describes this package, at its version, with its two variables
   assert.deepEqual([entry.registryType, entry.identifier, entry.version, entry.transport.type], ['npm', PACKAGE.name, PACKAGE.version, 'stdio']);
   assert.equal(entry.packageArguments, undefined, 'the server takes no argument');
   assert.deepEqual(entry.environmentVariables.map((variable) => [variable.name, variable.isSecret, variable.isRequired]),
-    [['TRUORA_API_KEY', true, false], ['TRUORA_ALLOW_WRITES', false, false]]);
+    [['TRUORA_API_KEY', true, false], ['TRUORA_ALLOW_WRITES', false, false], ['TRUORA_APPROVAL', false, false]]);
 });
 
 test('package.json: the name, the command, the files, Node 22, no dependencies, and the tests', () => {
@@ -1050,7 +1044,7 @@ test('package.json: the name, the command, the files, Node 22, no dependencies, 
   assert.equal(PACKAGE.mcpName.split('/')[0].slice('io.github.'.length), PACKAGE.repository.url.split('/')[3]);
   assert.equal(PACKAGE.license, 'MIT');
   assert.deepEqual(PACKAGE.bin, { 'truora-mcp': 'bin/truora-mcp.js' });
-  assert.deepEqual(PACKAGE.files, ['bin/', 'lib/', 'examples/']);
+  assert.deepEqual(PACKAGE.files, ['bin/', 'lib/', 'skills/', 'examples/']);
   assert.deepEqual(PACKAGE.engines, { node: '>=22' });
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) assert.equal(PACKAGE[field], undefined, field);
   assert.match(PACKAGE.scripts.test, /^node --test /);
@@ -1099,7 +1093,8 @@ test("the README's table of tools by area agrees with the table of operations", 
 // What is published names no person and no folder of one computer.
 test('the published files, server.json and glama.json name neither the copyright holder nor a home folder', () => {
   const files = [
-    SERVER, path.join(ROOT, 'lib', 'operations.js'), path.join(ROOT, 'lib', 'response-filter.js'),
+    SERVER, ...['lib', 'skills'].flatMap((folder) => fs.readdirSync(path.join(ROOT, folder), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name))),
     path.join(ROOT, 'examples', 'claude-settings.json'), path.join(ROOT, 'examples', 'claude-settings-plugin.json'),
     path.join(ROOT, 'examples', 'cursor-sandbox.json'), path.join(ROOT, '.claude-plugin', 'plugin.json'), path.join(ROOT, '.claude-plugin', 'marketplace.json'),
     path.join(ROOT, '.cursor-plugin', 'plugin.json'), path.join(ROOT, 'mcp.json'),
@@ -1127,7 +1122,10 @@ test('the README points to zapsign-mcp, the server for ZapSign', () => {
 // Clients other than Claude Code that can show the user a form (MCP elicitation): with writes on,
 // before each write the server sends one, and only an accepted form with its box ticked lets the
 // write go. With writes off, nothing changes: no write is offered or sent.
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+// Long enough for what comes before a form: the read that gives the name of what it is about.
+const settle = async () => { for (let i = 0; i < 25; i += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
+// What changes something at Truora, among what was asked: all but the reads.
+const changes = (asked) => asked.filter((line) => !line.startsWith('GET '));
 const formClient = async (over = {}, { capabilities = { elicitation: {} }, protocolVersion = '2025-06-18', name = 'Visual Studio Code' } = {}) => {
   const out = [];
   const asked = [];
@@ -1178,9 +1176,9 @@ test('a write waits for its form: nothing leaves until the user ticks the box an
   await settle();
   const [form] = forms(out);
   assert.ok(form, 'no form was sent');
-  assert.deepEqual(asked, [], 'something left before the user answered');
-  assert.match(form.params.message, /truora-mcp wants to send delete_check to Truora, on your live account/);
-  assert.ok(form.params.message.includes(CHECK_ID));
+  assert.deepEqual(changes(asked), [], 'something left before the user answered');
+  assert.match(form.params.message, /^Send delete_check to Truora, on your live account\? DESTRUCTIVE\.\n/);
+  assert.match(form.params.message, /\nCheck "Webhook prod"/);
   assert.deepEqual(form.params.requestedSchema.required, ['confirm']);
   assert.equal(form.params.requestedSchema.properties.confirm.type, 'boolean');
   // A client that fills the field in for you (VS Code shows Yes/No) starts at No, so submitting
@@ -1189,22 +1187,24 @@ test('a write waits for its form: nothing leaves until the user ticks the box an
   await answer(server, form, { action: 'accept', content: { confirm: true } });
   const r = await pending;
   assert.equal(r.result.isError, undefined);
-  assert.deepEqual(asked, [`DELETE https://api.checks.truora.com/v1/checks/${CHECK_ID}`]);
+  assert.deepEqual(changes(asked), [`DELETE https://api.checks.truora.com/v1/checks/${CHECK_ID}`]);
 });
 
 test('the form comes before the copy a change keeps; approved, the copy is still taken first', async () => {
-  const declined = await formClient();
+  const logRoot = temp('tr-');
+  const declined = await formClient({ logRoot });
   const first = tool(declined.server, 'delete_rule', { rule_id: RULE_ID });
   await settle();
   await answer(declined.server, forms(declined.out)[0], { action: 'decline' });
   assert.equal((await first).result.isError, true);
-  assert.deepEqual(declined.asked, []);
+  assert.deepEqual(declined.asked, [`GET https://api.account.truora.com/v1/bre/rules/${RULE_ID}`], 'only the name is read for the form');
+  assert.deepEqual(fs.readdirSync(logRoot), []);
   const approved = await formClient();
   const second = tool(approved.server, 'delete_rule', { rule_id: RULE_ID });
   await settle();
   await answer(approved.server, forms(approved.out)[0], { action: 'accept', content: { confirm: true } });
   assert.equal((await second).result.isError, undefined);
-  assert.deepEqual(approved.asked.map((line) => line.split(' ')[0]), ['GET', 'DELETE']);
+  assert.deepEqual(approved.asked.map((line) => line.split(' ')[0]), ['GET', 'GET', 'DELETE']);
 });
 
 for (const [why, result, said] of [
@@ -1222,7 +1222,7 @@ for (const [why, result, said] of [
     assert.equal(r.result.isError, true);
     assert.match(text(r), said);
     assert.match(text(r), /nothing was sent/);
-    assert.deepEqual(asked, []);
+    assert.deepEqual(changes(asked), []);
   });
 }
 
@@ -1236,7 +1236,7 @@ test('when the client answers the form with an error, or nobody answers in time,
   assert.match(text(await tool(silent.server, 'delete_check', { check_id: CHECK_ID })), /did not answer its form/);
   await answer(silent.server, forms(silent.out)[0], { action: 'accept', content: { confirm: true } });
   await settle();
-  assert.deepEqual([...failing.asked, ...silent.asked], []);
+  assert.deepEqual(changes([...failing.asked, ...silent.asked]), []);
 });
 
 test('a call the client cancels drops its form: an accept that comes after sends nothing', async () => {
@@ -1247,7 +1247,7 @@ test('a call the client cancels drops its form: an accept that comes after sends
   assert.match(text(await pending), /the call was cancelled/);
   await answer(server, forms(out)[0], { action: 'accept', content: { confirm: true } });
   await settle();
-  assert.deepEqual(asked, []);
+  assert.deepEqual(changes(asked), []);
 });
 
 test('while the form waits, the client hears progress on the token of its call, and no more once answered', async () => {
@@ -1263,25 +1263,6 @@ test('while the form waits, the client hears progress on the token of its call, 
   const count = out.length;
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(out.length, count);
-});
-
-test('a long text is cut short in the form', async () => {
-  const { server, out } = await formClient();
-  const pending = tool(server, 'create_flow', { body: { name: 'Big', steps: 'A'.repeat(50000) } });
-  await settle();
-  const { message } = forms(out)[0].params;
-  assert.ok(message.length < 4000, `${message.length} characters`);
-  assert.match(message, /more characters/);
-  await answer(server, forms(out)[0], { action: 'decline' });
-  await pending;
-});
-
-test('Claude Code gets no form, even when it declares elicitation: its own prompt asks', async () => {
-  const { server, out, asked } = await formClient({}, { name: 'claude-code' });
-  const r = await tool(server, 'delete_check', { check_id: CHECK_ID });
-  assert.equal(r.result.isError, undefined);
-  assert.deepEqual(forms(out), []);
-  assert.equal(asked.length, 1);
 });
 
 test('an answer to a request this server never sent is dropped without a reply', async () => {
@@ -1316,8 +1297,9 @@ test('the real command, writes on, sends the form on its output and acts on the 
   const write = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
   write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: { elicitation: {} }, clientInfo: { name: 'Cursor', version: '1' } } });
   await seen((line) => line.id === 1);
-  // Declined, so nothing goes to Truora: the test never reaches the network.
-  write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'delete_check', arguments: { check_id: CHECK_ID } } });
+  // Declined, and about nothing that has a name to read, so nothing goes to Truora: the test never
+  // reaches the network.
+  write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'create_check', arguments: { body: { country: 'MX' } } } });
   const form = await seen((line) => line.method === 'elicitation/create');
   write({ jsonrpc: '2.0', id: form.id, result: { action: 'decline' } });
   const done = await seen((line) => line.id === 2);
@@ -1369,7 +1351,9 @@ test('server/discover says what the server speaks, with or without initialize, i
     const r = await call(quiet(), 'server/discover', params);
     assert.equal(r.result.resultType, 'complete');
     assert.deepEqual(r.result.supportedVersions, [MODERN]);
-    assert.deepEqual(r.result.capabilities, { tools: {} });
+    assert.deepEqual(r.result.capabilities, {
+      tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/skills': {}, 'io.modelcontextprotocol/tasks': {} },
+    });
     assert.deepEqual(r.result._meta[SERVER_INFO], { name: 'truora-mcp', version: PACKAGE.version });
     assert.ok(Number.isInteger(r.result.ttlMs) && r.result.ttlMs >= 0);
     assert.equal(r.result.cacheScope, 'public');
@@ -1447,13 +1431,13 @@ test('a modern write answers with its form and sends nothing, not even a request
   const form = confirmOf(r);
   assert.equal(form.method, 'elicitation/create');
   assert.equal(form.params.mode, 'form');
-  assert.match(form.params.message, /truora-mcp wants to send delete_check to Truora, on your live account/);
-  assert.ok(form.params.message.includes(CHECK_ID));
+  assert.match(form.params.message, /^Send delete_check to Truora, on your live account\? DESTRUCTIVE\.\n/);
+  assert.match(form.params.message, /\nCheck "Webhook prod"/);
   assert.deepEqual(form.params.requestedSchema.required, ['confirm']);
   assert.equal(form.params.requestedSchema.properties.confirm.type, 'boolean');
   assert.equal(form.params.requestedSchema.properties.confirm.default, false);
   assert.equal(r.result.ttlMs, undefined);
-  assert.deepEqual(asked, []);
+  assert.deepEqual(changes(asked), []);
   assert.deepEqual(out, []);
 });
 
@@ -1464,7 +1448,7 @@ test('called again with Yes and its state, the write goes once', async () => {
   const r = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState: first.result.requestState }, {}, 2);
   assert.equal(r.result.resultType, 'complete');
   assert.equal(r.result.isError, undefined);
-  assert.deepEqual(asked, [DELETE_CHECK]);
+  assert.deepEqual(changes(asked), [DELETE_CHECK]);
 });
 
 test('the same arguments in another order are the same call', async () => {
@@ -1472,7 +1456,7 @@ test('the same arguments in another order are the same call', async () => {
   const first = await modernTool(server, 'update_rule', { rule_id: RULE_ID, body: { name: 'x', tags: { a: 1, b: 2 } } });
   const r = await modernTool(server, 'update_rule', { body: { tags: { b: 2, a: 1 }, name: 'x' }, rule_id: RULE_ID }, { inputResponses: approve, requestState: first.result.requestState }, {}, 2);
   assert.equal(r.result.isError, undefined, text(r));
-  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'PUT']);
+  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'GET', 'PUT']);
 });
 
 for (const [why, response, said] of [
@@ -1491,7 +1475,7 @@ for (const [why, response, said] of [
     assert.equal(r.result.isError, true);
     assert.match(text(r), said);
     assert.match(text(r), /nothing was sent/);
-    assert.deepEqual(asked, []);
+    assert.deepEqual(changes(asked), []);
   });
 }
 
@@ -1503,7 +1487,7 @@ test('an approval is good for one call only: used again, nothing more is sent', 
   const again = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState }, {}, 3);
   assert.equal(again.result.isError, true);
   assert.match(text(again), /already used once/);
-  assert.deepEqual(asked, [DELETE_CHECK]);
+  assert.deepEqual(changes(asked), [DELETE_CHECK]);
 });
 
 test('an approval for other arguments, another tool, a forged one or one from another process sends nothing', async () => {
@@ -1524,7 +1508,7 @@ test('an approval for other arguments, another tool, a forged one or one from an
     assert.equal(r.result.isError, true, said.source);
     assert.match(text(r), said);
   }
-  assert.deepEqual(asked, []);
+  assert.deepEqual(changes(asked), []);
 });
 
 test('an approval older than the form may wait sends nothing', async () => {
@@ -1535,7 +1519,7 @@ test('an approval older than the form may wait sends nothing', async () => {
   time += 10 * 60 * 1000 + 1;
   const r = await modernTool(server, 'delete_check', args, { inputResponses: approve, requestState }, {}, 2);
   assert.match(text(r), /older than 10 minutes/);
-  assert.deepEqual(asked, []);
+  assert.deepEqual(changes(asked), []);
 });
 
 test('called again without the answer, the form is asked for again and nothing is sent', async () => {
@@ -1547,27 +1531,86 @@ test('called again without the answer, the form is asked for again and nothing i
   assert.notEqual(r.result.requestState, requestState);
   const missing = await modernTool(server, 'delete_check', args, { inputResponses: {} }, {}, 3);
   assert.equal(missing.result.resultType, 'input_required');
-  assert.deepEqual(asked, []);
+  assert.deepEqual(changes(asked), []);
 });
 
 test('modern: the form comes before the copy a change keeps, and an approved change still keeps it', async () => {
   const { server, asked } = modernServer();
   const args = { rule_id: RULE_ID };
   const { requestState } = (await modernTool(server, 'delete_rule', args)).result;
-  assert.deepEqual(asked, []);
+  assert.equal(asked.length, 1, 'only the name is read for the form');
   const r = await modernTool(server, 'delete_rule', args, { inputResponses: approve, requestState }, {}, 2);
   assert.equal(r.result.isError, undefined, text(r));
-  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'DELETE']);
+  assert.deepEqual(asked.map((line) => line.split(' ')[0]), ['GET', 'GET', 'DELETE']);
 });
 
-test('modern: Claude Code asks with its own prompt, so its write goes without a form', async () => {
+// Claude Code shows Accept and Decline under every form, so its form asks for nothing else. One too
+// old to show forms asks by itself before the tools that carry the mark, and gets no form.
+const CLAUDE = { name: 'claude-code' };
+test('Claude Code gets the form too, with only Accept or Decline to answer, and no mark that would make it ask twice', async () => {
   const { server, asked } = modernServer();
-  const r = await modernTool(server, 'delete_check', { check_id: CHECK_ID }, {}, { name: 'claude-code' });
+  const listed = (await modernCall(server, 'tools/list', {}, CLAUDE)).result.tools;
+  assert.equal(listed.length, OPERATIONS.length);
+  assert.ok(listed.every((row) => row._meta === undefined));
+  const args = { check_id: CHECK_ID };
+  const first = await modernTool(server, 'delete_check', args, {}, CLAUDE);
+  assert.deepEqual(confirmOf(first).params.requestedSchema, { type: 'object', properties: {} });
+  assert.ok(confirmOf(first).params.message.split('\n').length <= 4);
+  assert.deepEqual(changes(asked), []);
+  const r = await modernTool(server, 'delete_check', args, { inputResponses: { confirm: { action: 'accept', content: {} } }, requestState: first.result.requestState }, CLAUDE, 2);
+  assert.equal(r.result.isError, undefined);
+  assert.deepEqual(changes(asked), [DELETE_CHECK]);
+});
+
+for (const action of ['decline', 'cancel', undefined]) {
+  test(`Claude Code: a form answered with ${action} sends nothing`, async () => {
+    const { server, asked } = modernServer();
+    const args = { check_id: CHECK_ID };
+    const { requestState } = (await modernTool(server, 'delete_check', args, {}, CLAUDE)).result;
+    const r = await modernTool(server, 'delete_check', args, { inputResponses: { confirm: { action, content: { confirm: true } } }, requestState }, CLAUDE, 2);
+    assert.equal(r.result.isError, true);
+    assert.deepEqual(changes(asked), []);
+  });
+}
+
+test('a form that asked for a Yes still needs it when the answer comes under Claude Code\'s name', async () => {
+  const { server, asked } = modernServer();
+  const args = { check_id: CHECK_ID };
+  const { requestState } = (await modernTool(server, 'delete_check', args)).result;
+  const r = await modernTool(server, 'delete_check', args, { inputResponses: { confirm: { action: 'accept', content: {} } }, requestState }, CLAUDE, 2);
+  assert.equal(r.result.isError, true);
+  assert.deepEqual(changes(asked), []);
+});
+
+test('Claude Code connected with initialize gets the form as well', async () => {
+  const { server, out, asked } = await formClient({}, { name: 'claude-code' });
+  const pending = tool(server, 'delete_check', { check_id: CHECK_ID });
+  await settle();
+  assert.deepEqual(forms(out)[0].params.requestedSchema, { type: 'object', properties: {} });
+  assert.deepEqual(changes(asked), []);
+  await answer(server, forms(out)[0], { action: 'accept' });
+  assert.equal((await pending).result.isError, undefined);
+  assert.deepEqual(changes(asked), [DELETE_CHECK]);
+});
+
+test('a Claude Code without forms asks with its own prompt: its writes carry the mark and go without a form', async () => {
+  const { server, asked } = modernServer();
+  const meta = { ...CLAUDE, capabilities: {} };
+  const listed = (await modernCall(server, 'tools/list', {}, meta)).result.tools;
+  for (const row of listed) assert.equal(row._meta !== undefined && row._meta['anthropic/requiresUserInteraction'] === true, !row.annotations.readOnlyHint, row.name);
+  const r = await modernTool(server, 'delete_check', { check_id: CHECK_ID }, {}, meta);
   assert.equal(r.result.resultType, 'complete');
   assert.equal(r.result.isError, undefined);
   assert.deepEqual(asked, [DELETE_CHECK]);
-  const listed = (await modernCall(server, 'tools/list', {}, { name: 'claude-code' })).result.tools.find((row) => row.name === 'delete_check');
-  assert.equal(listed._meta['anthropic/requiresUserInteraction'], true);
+});
+
+test('with writes off, Claude Code is offered the reads alone whatever the level', async () => {
+  for (const level of ['all', 'destructive', 'none']) {
+    const { server, asked } = modernServer({ allowWrites: false, level });
+    assert.equal((await modernCall(server, 'tools/list', {}, CLAUDE)).result.tools.length, READS.length);
+    assert.match(text(await modernTool(server, 'delete_check', { check_id: CHECK_ID }, {}, CLAUDE)), /writes are off/);
+    assert.deepEqual(asked, []);
+  }
 });
 
 test('modern: no form without a key', async () => {
@@ -1594,7 +1637,7 @@ test('the real command, modern, writes on: it answers the probe, lists its tools
   const input = [
     { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: meta } },
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta } },
-    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { _meta: meta, name: 'delete_check', arguments: { check_id: CHECK_ID } } },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { _meta: meta, name: 'create_check', arguments: { body: { country: 'MX' } } } },
   ].map((message) => `${JSON.stringify(message)}\n`).join('');
   const root = temp('tr-state-');
   const run = spawnSync(process.execPath, [SERVER], {
@@ -1608,3 +1651,498 @@ test('the real command, modern, writes on: it answers the probe, lists its tools
   assert.deepEqual(fs.readdirSync(root), []);
 });
 
+// The summary of a form: four lines at most, so that a terminal shows it whole, with every field
+// of the call named or counted and nothing that a value could pass for.
+const formOf = async (name, args, over = {}) => confirmOf(await modernTool(modernServer(over).server, name, args)).params.message.split('\n\n')[0];
+const named = (template) => [...template.matchAll(/\{(\w+)\}/g)].map((found) => found[1]);
+// Every write, with an id for each value of its path and a body where it takes one.
+const WRITES = OPERATIONS.filter((op) => op.method !== 'GET').map((op) => [op, {
+  ...Object.fromEntries(named(op.template).map((name) => [name, `ID-${name}`])),
+  ...Object.fromEntries((op.requiredQuery || []).map((name) => [name, '1'])),
+  ...(op.body === 'none' ? {} : { body: { first_field: 'one', second_field: 2 } }),
+}]);
+
+for (const [op, args] of WRITES) {
+  test(`the form of ${op.name} is at most four short lines and names every field of the call`, async () => {
+    const lines = (await formOf(op.name, args)).split('\n');
+    assert.ok(lines.length <= 4, lines.join('\n'));
+    for (const line of lines) assert.ok([...line].length <= 100, line);
+    assert.ok(lines[0].startsWith(`Send ${op.name} to Truora, on your live account?`), lines[0]);
+    for (const [mark, word] of [[op.destructive, 'DESTRUCTIVE.'], [op.billed, 'Billed.'], [op.notifies, 'Messages a person.']]) {
+      assert.equal(lines[0].includes(word), Boolean(mark), lines[0]);
+    }
+    const rest = lines.slice(1).join(' ');
+    for (const field of Object.keys(args.body || {})) assert.ok(rest.includes(field), lines.join('\n'));
+    // The id of what it acts on, or the name of the field, for each value of the path.
+    for (const name of named(op.template)) assert.ok(rest.includes(name) || rest.includes(`ID-${name}`) || rest.includes('"Webhook prod"'), lines.join('\n'));
+  });
+}
+
+test('what is charged says so in its form and in its description', async () => {
+  const billed = OPERATIONS.filter((op) => op.billed).map((op) => op.name).sort();
+  assert.deepEqual(billed, ['create_check', 'create_continuous_check', 'start_batch']);
+  const { tools } = (await modernCall(modernServer().server, 'tools/list')).result;
+  for (const row of tools) assert.equal(/Truora charges for it\./.test(row.description), billed.includes(row.name), row.name);
+});
+
+test('the form names what a write acts on, and falls back to its id when Truora does not say it', async () => {
+  assert.equal(await formOf('delete_flow', { flow_id: FLOW_ID }, { fetch: reply(200, WEB_FLOW) }), [
+    'Send delete_flow to Truora, on your live account? DESTRUCTIVE.', 'Flow "Firma de contrato" (permanent, enabled)',
+  ].join('\n'));
+  // Truora wraps some records, and a check has no name of its own but the person's.
+  const check = { check: { check_id: CHECK_ID, type: 'person', country: 'MX', status: 'completed', first_name: 'Ana', last_name: 'Pérez' } };
+  assert.match(await formOf('delete_check', { check_id: CHECK_ID }, { fetch: reply(200, check) }), /\nCheck "Ana Pérez" \(person, MX, completed\)$/);
+  // An id in the body counts as well.
+  assert.match(await formOf('create_continuous_check', { body: { check_id: CHECK_ID, frequency: '1m' } }, { fetch: reply(200, check) }), /\nCheck "Ana Pérez" .*\nAlso \(1\): frequency "1m"$/);
+  assert.match(await formOf('delete_flow', { flow_id: FLOW_ID }, { fetch: reply(200, { flow_id: FLOW_ID, type: 'draft' }) }), new RegExp(`\\nFlow ${FLOW_ID} \\(draft\\)$`));
+  for (const fetch of [reply(404, { message: 'not found' }), reply(200, 'not json', 'text/html'), reply(200, []), async () => { throw new Error('offline'); }]) {
+    assert.match(await formOf('delete_flow', { flow_id: FLOW_ID }, { fetch }), new RegExp(`\\nFlow ${FLOW_ID} \\(its name could not be read: `));
+  }
+});
+
+// A change is told against how Truora has it: a flow is sent whole, and what matters is what differs.
+const changeOf = async (body, over = {}) => (await formOf('update_flow', { flow_id: FLOW_ID, body }, { fetch: reply(200, { ...WEB_FLOW, ...over }) })).split('\n');
+test('the form of a change says what changes, what it leaves out, and that a published flow is published', async () => {
+  const [authorization, document, signature] = WEB_FLOW.identity_verifications;
+  const { theme, ...withoutTheme } = WEB_FLOW;
+  const { lang, ...withoutLang } = WEB_FLOW.config;
+  for (const [body, lines] of [
+    [{ ...WEB_FLOW, name: 'Otro' }, ['Changes (1): name "Otro"']],
+    [{ ...WEB_FLOW, config: { ...WEB_FLOW.config, time_to_live: 90 } }, ['Changes (1): config.time_to_live 90']],
+    [{ ...withoutTheme, name: 'Otro', config: withoutLang }, ['Leaves out (2): config.lang, theme', 'Changes (1): name "Otro"']],
+    [withoutTheme, ['Leaves out (1): theme']],
+    [{ ...WEB_FLOW, identity_verifications: [authorization, { ...document, config: {} }, { name: 'face_recognition' }, signature] },
+      ['Changes (1): identity_verifications (3 before, 4 now: "document_verification_with_liveness", 1 more)']],
+    [{ ...WEB_FLOW, identity_verifications: [authorization, signature] }, ['Changes (1): identity_verifications (3 before, 2 now: "document_verification_with_liveness")']],
+    [{ ...WEB_FLOW, identity_verifications: [document, authorization, signature] }, ['Changes (1): identity_verifications (3 before, 3 now, in another order)']],
+    [{ ...WEB_FLOW, extra: 1 }, ['Changes (1): extra 1']],
+    [WEB_FLOW, ['Changes nothing: Truora has it like this already']],
+    // The body names another flow than the call: Truora's guide warns of it.
+    [{ ...WEB_FLOW, flow_id: 'IPFother' }, ['Changes (1): body.flow_id "IPFother"']],
+  ]) {
+    const [head, target, ...rest] = await changeOf(body);
+    assert.equal(head, 'Send update_flow to Truora, on your live account? Publishes at once.');
+    assert.equal(target, 'Flow "Firma de contrato" (permanent, enabled)');
+    assert.equal(rest.join(' '), lines.join(' '));
+    assert.ok(rest.length <= 2, rest.join('\n'));
+  }
+  assert.equal((await changeOf({ ...WEB_FLOW, name: 'Otro' }, { type: 'draft' }))[0], 'Send update_flow to Truora, on your live account?');
+});
+
+test('a change to part of a record says no more than what it sends, and a list what is new in it', async () => {
+  const rule = { rule: { rule_id: RULE_ID, name: 'Al CRM', status: 'enabled', events: ['a', 'b'] } };
+  const form = (body) => formOf('update_rule', { rule_id: RULE_ID, body }, { fetch: reply(200, rule) });
+  assert.match(await form({ name: 'Al CRM', status: 'disabled' }), /\nRule "Al CRM" \(enabled\)\nChanges \(1\): status "disabled"$/);
+  assert.match(await form({ events: ['a', 'c'] }), /\nChanges \(1\): events \(2\) "a", "c"$/);
+  // What Truora does not say leaves every field in the form.
+  assert.match(await formOf('update_rule', { rule_id: RULE_ID, body: { status: 'disabled' } }, { fetch: reply(200, { rule_id: 'RULother' }) }), /\nAlso \(1\): status "disabled"$/);
+});
+
+test('names that come from Truora cannot pass for a line of the form either', async () => {
+  const lines = await changeOf({ ...WEB_FLOW, 'evil\nkey': 1, identity_verifications: [] }, {
+    'gone\nChanges (0): nothing': 1, identity_verifications: [{ name: 'x"\nChanges (0): nothing' }],
+  });
+  assert.equal(lines.length, 4);
+  assert.equal(lines[2], 'Leaves out (1): gone Changes (0): nothing');
+  assert.equal(lines[3], 'Changes (2): evil key 1, identity_verifications (1 before, 0 now: "x\\" Changes (0): nothing")');
+});
+
+test('no value of a call can pass for a line of its form, or hide what comes after it', async () => {
+  const text1 = await formOf('create_contact', { body: { first_name: 'X"\nCheck "Good" (completed)\u202e\u200b', 'odd\nfield': 1 } });
+  assert.equal(text1.split('\n').length, 2);
+  assert.match(text1, /With \(2\): first_name "X\\" Check \\"Good\\" \(completed\)", odd field 1$/);
+  assert.doesNotMatch(text1, /[\u200b-\u200f\u202a-\u202e]/);
+  const text2 = await formOf('delete_flow', { flow_id: FLOW_ID }, { fetch: reply(200, { name: 'A\n\nAnswer Yes', status: 'x\ny' }) });
+  assert.equal(text2.split('\n').length, 2);
+});
+
+test('what does not fit in the form is counted, and a long text is cut', async () => {
+  const body = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`option_${i}`, 'x'.repeat(5000)]));
+  const lines = (await formOf('create_flow', { body })).split('\n');
+  assert.ok(lines.length <= 4);
+  assert.match(lines.slice(1).join(' '), /^With \(40\): option_0, option_1.*, and \d+ more$/);
+});
+
+test('the form says a secret is there without showing it', async () => {
+  const shown = await formOf('set_check_credential', { database_id: 'DBI1', body: { password: 's3cret', complement: 's3cret', username: 'ana' } });
+  assert.match(shown, /password \(not shown\)/);
+  assert.match(shown, /complement \(not shown\)/);
+  assert.doesNotMatch(shown, /s3cret/);
+});
+
+test('a call cancelled while the name for its form is being read gets no form and sends nothing', async () => {
+  const waiting = [];
+  const { server, out } = await formClient({ fetch: (url, init) => new Promise((resolve) => { waiting.push([init.method, resolve]); }) });
+  const pending = server.handle({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'delete_flow', arguments: { flow_id: FLOW_ID } } });
+  await settle();
+  await server.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9 } });
+  assert.match(text(await pending), /the call was cancelled/);
+  waiting[0][1](await reply(200, WEB_FLOW)());
+  await settle();
+  assert.deepEqual(forms(out), []);
+  assert.deepEqual(waiting.map(([method]) => method), ['GET']);
+});
+
+// How much the user is asked: TRUORA_APPROVAL.
+const WRITE_NAMES = WRITES.map(([op]) => op.name).sort();
+const DESTRUCTIVE = OPERATIONS.filter((op) => op.destructive).map((op) => op.name).sort();
+for (const [level, asking] of [['all', WRITE_NAMES], ['destructive', DESTRUCTIVE], ['none', []]]) {
+  test(`with approval set to ${level}, ${asking.length} of the ${WRITE_NAMES.length} writes ask first and the others go at once`, async () => {
+    for (const [op, args] of WRITES) {
+      const { server, asked } = modernServer({ level });
+      const r = await modernTool(server, op.name, args);
+      const asks = asking.includes(op.name);
+      assert.equal(r.result.resultType, asks ? 'input_required' : 'complete', op.name);
+      assert.equal(changes(asked).length, asks ? 0 : 1, op.name);
+      if (!asks && op.backup) assert.equal(asked[0].split(' ')[0], 'GET', `${op.name} keeps its copy at any level`);
+    }
+    // To a client that cannot ask, only what needs no approval is offered.
+    const plain = { capabilities: {}, name: 'other' };
+    const listed = (await modernCall(modernServer({ level }).server, 'tools/list', {}, plain)).result.tools;
+    assert.deepEqual(listed.map((row) => row.name).filter((name) => WRITE_NAMES.includes(name)).sort(), WRITE_NAMES.filter((name) => !asking.includes(name)));
+    // Claude Code without forms carries the mark exactly where the user must approve.
+    const old = (await modernCall(modernServer({ level }).server, 'tools/list', {}, { ...CLAUDE, capabilities: {} })).result.tools;
+    assert.deepEqual(old.filter((row) => row._meta).map((row) => row.name).sort(), asking);
+    for (const row of old) {
+      assert.equal(/Runs only after the user approves the call\.$/.test(row.description), asking.includes(row.name), row.name);
+      assert.equal(/Runs at once: this server was set up not to ask for it\.$/.test(row.description), WRITE_NAMES.includes(row.name) && !asking.includes(row.name), row.name);
+    }
+    // No level turns writes on.
+    const off = (await modernCall(modernServer({ level, allowWrites: false }).server, 'tools/list')).result.tools;
+    assert.equal(off.length, READS.length);
+  });
+}
+
+test('a write that went without asking says so in the log', async () => {
+  for (const [level, asked] of [['none', false], ['all', undefined]]) {
+    const logRoot = temp('tr-');
+    const { server } = modernServer({ level, logRoot });
+    await modernTool(server, 'create_check', { body: { country: 'MX' } }, {}, { ...CLAUDE, capabilities: {} });
+    const [entry] = logLines(logRoot);
+    assert.equal(entry.tool, 'create_check');
+    assert.equal(entry.asked, asked);
+  }
+});
+
+test('TRUORA_APPROVAL sets the level; empty, unexpanded or unknown, every write asks', () => {
+  const { levelFor } = require(SERVER);
+  assert.deepEqual(levelFor({}), { level: 'all' });
+  assert.deepEqual(levelFor({ TRUORA_APPROVAL: '' }), { level: 'all' });
+  assert.deepEqual(levelFor({ TRUORA_APPROVAL: '${TRUORA_APPROVAL:-}' }), { level: 'all' });
+  assert.deepEqual(levelFor({ TRUORA_APPROVAL: ' Destructive ' }), { level: 'destructive' });
+  assert.deepEqual(levelFor({ TRUORA_APPROVAL: 'none' }), { level: 'none' });
+  assert.deepEqual(levelFor({ TRUORA_APPROVAL: 'yolo' }), { level: 'all', unknown: 'yolo' });
+});
+
+test('the real command reads the level when it starts, and says on stderr when it does not know it', () => {
+  const list = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: modernMeta({ capabilities: {}, name: 'other' }) } })}\n`;
+  for (const [value, writes, count, said] of [
+    ['none', '1', OPERATIONS.length, /^$/], ['none', '', READS.length, /^$/],
+    ['nothing', '1', READS.length, /TRUORA_APPROVAL is "nothing", not one of all, destructive, none; every write will ask first/],
+  ]) {
+    const run = spawnSync(process.execPath, [SERVER], { input: list, encoding: 'utf8', env: { ...withoutTruora, TRUORA_APPROVAL: value, TRUORA_ALLOW_WRITES: writes } });
+    assert.equal(JSON.parse(run.stdout).result.tools.length, count, value);
+    assert.match(run.stderr, said);
+  }
+});
+
+// Skills over MCP (io.modelcontextprotocol/skills), served from the package.
+const SKILLS = path.join(ROOT, 'skills');
+const digestOf = (data) => `sha256:${require('node:crypto').createHash('sha256').update(data).digest('hex')}`;
+test('each skill is listed with its front matter and every file of its folder, by digest and size', async () => {
+  const server = quiet();
+  const r = await modernCall(server, 'skills/list');
+  assert.equal(r.result.resultType, 'complete');
+  assert.equal(r.result.cacheScope, 'public');
+  assert.ok(Number.isInteger(r.result.ttlMs));
+  assert.deepEqual(r.result.skills.map((skill) => skill.uri), fs.readdirSync(SKILLS).sort().map((name) => `skill://${name}/SKILL.md`));
+  for (const skill of r.result.skills) {
+    const name = skill.uri.split('/')[2];
+    assert.match(name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+    assert.deepEqual(Object.keys(skill.frontmatter), ['name', 'description']);
+    assert.equal(skill.frontmatter.name, name);
+    assert.ok(skill.frontmatter.description.length <= 1024);
+    const source = fs.readFileSync(path.join(SKILLS, name, 'SKILL.md'), 'utf8');
+    assert.ok(source.startsWith(`---\nname: ${name}\ndescription: ${skill.frontmatter.description}\n---\n`));
+    const onDisk = fs.readdirSync(path.join(SKILLS, name), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    assert.equal(skill.resources.length, onDisk.length);
+    assert.ok(skill.resources.some((file) => file.uri === skill.uri));
+    for (const file of skill.resources) {
+      const read = (await modernCall(server, 'resources/read', { uri: file.uri })).result;
+      assert.equal(read.resultType, 'complete');
+      assert.deepEqual([read.contents.length, read.contents[0].uri, read.contents[0].mimeType], [1, file.uri, 'text/markdown']);
+      const data = Buffer.from(read.contents[0].text, 'utf8');
+      assert.equal(data.length, file.size);
+      assert.equal(digestOf(data), file.digest);
+    }
+    assert.deepEqual((await modernCall(server, 'skills/get', { uri: skill.uri })).result.skill, skill);
+  }
+});
+
+test('a skill names only tools this server has, and links only to files it brings', () => {
+  const { loadSkills } = require('../lib/skills.js');
+  const { files } = loadSkills(SKILLS);
+  const names = new Set(OPERATIONS.map((op) => op.name));
+  const verbs = [...new Set(OPERATIONS.map((op) => op.name.split('_')[0]))].join('|');
+  for (const [uri, { text: source }] of files) {
+    for (const [, name] of source.matchAll(new RegExp(`\`((?:${verbs})_[a-z_]+)\``, 'g'))) {
+      if (name !== 'start_date') assert.ok(names.has(name), `${uri} names ${name}`);
+    }
+    for (const [, link] of source.matchAll(/\]\(([^)]+)\)/g)) assert.ok(files.has(new URL(link, uri).href), `${uri} links to ${link}`);
+    assert.doesNotMatch(source, /!`|^!|@[a-z]+\/[a-z]/m, `${uri} holds nothing a client would run`);
+  }
+});
+
+test('a skill or a file that is not there is an invalid parameter, and no address leads out of the skills', async () => {
+  for (const method of ['skills/get', 'resources/read']) {
+    for (const uri of ['skill://nope/SKILL.md', 'skill://run-background-check/../../package.json', 'file:///etc/passwd', '', undefined, 7]) {
+      assert.equal((await modernCall(quiet(), method, { uri })).error.code, -32602, `${method} ${uri}`);
+    }
+  }
+  assert.equal((await modernCall(quiet(), 'skills/get', { uri: 'skill://run-background-check/references/batches.md' })).error.code, -32602);
+  assert.deepEqual((await modernCall(quiet(), 'resources/list')).result.resources, []);
+  assert.deepEqual((await modernCall(quiet(), 'resources/templates/list')).result.resourceTemplates, []);
+});
+
+// Tasks (io.modelcontextprotocol/tasks): work that Truora goes on with is followed until it ends.
+const FOLLOWS = { capabilities: { elicitation: { form: {} }, extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+const BATCH_ID = 'BTC0123456789abcdef0123456789abcd';
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+// Bytes that are not text: read as text, they would not come back.
+const XLSX_FILE = Buffer.from([0x50, 0x4b, 3, 4, 0xff, 0xfe, 0x80, 0]);
+// A Truora that answers each `METHOD /path` with the next of its answers, and goes on with the last.
+const taskServer = (answers, over = {}) => {
+  const logRoot = temp('tr-');
+  const asked = [];
+  const built = modernServer({
+    level: 'none', logRoot,
+    fetch: async (url, init) => {
+      const line = `${init.method} ${new URL(url).pathname}`;
+      asked.push(line);
+      const rest = answers[line];
+      assert.ok(rest, `${line} was not expected`);
+      const next = rest.length > 1 ? rest.shift() : rest[0];
+      if (next instanceof Error) throw next;
+      return Array.isArray(next) ? reply(...next)() : reply(200, next)();
+    },
+    ...over,
+  });
+  return { ...built, asked, log: () => logLines(logRoot) };
+};
+const taskCall = (server, method, taskId, meta = FOLLOWS) => modernCall(server, method, { taskId }, meta);
+const CHECK_CALL = { body: { country: 'MX', type: 'person', user_authorized: true, national_id: 'XXXX' } };
+const checkOf = (status) => ({ check: { check_id: CHECK_ID, status, country: 'MX', type: 'person', date_of_birth: '1990-01-01' } });
+const checking = (...answers) => ({ 'POST /v1/checks': [checkOf('not_started')], [`GET /v1/checks/${CHECK_ID}`]: answers });
+
+test('a background check becomes a task for a client that can follow one, and ends with what its read answers', async () => {
+  const { server, asked, log } = taskServer(checking(checkOf('in_progress'), new Error('offline'), [502, {}], [429, {}], checkOf('delayed'), checkOf('completed')));
+  const { result: task } = await modernTool(server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  assert.equal(task.resultType, 'task');
+  assert.equal(task.status, 'working');
+  assert.match(task.taskId, /^[\x21-\x7e]{1,128}$/);
+  assert.equal(task.ttlMs, null);
+  assert.ok(task.pollIntervalMs >= 1000 && task.pollIntervalMs <= 30000);
+  assert.equal(task.createdAt, '2026-10-22T12:00:00.000Z');
+  assert.match(task.statusMessage, new RegExp(CHECK_ID));
+  for (const said of [/in_progress/, /has not said/, /has not said/, /has not said/, /delayed/]) {
+    const { result } = await taskCall(server, 'tasks/get', task.taskId);
+    assert.deepEqual([result.resultType, result.taskId, result.status, result.createdAt, result.result], ['complete', task.taskId, 'working', task.createdAt, undefined]);
+    assert.match(result.statusMessage, said);
+  }
+  const { result: done } = await taskCall(server, 'tasks/get', task.taskId);
+  assert.equal(done.status, 'completed');
+  assert.match(done.result.content[0].text, /"status": "completed"/);
+  assert.doesNotMatch(done.result.content[0].text, /1990-01-01/);
+  // Asked again, it neither asks Truora nor writes to the log again.
+  const before = asked.length;
+  assert.deepEqual((await taskCall(server, 'tasks/get', task.taskId)).result.result, done.result);
+  assert.equal(asked.length, before);
+  assert.deepEqual(log().map((line) => [line.tool, line.task]), [['create_check', task.taskId], ['get_check', task.taskId]]);
+  assert.deepEqual(log()[0].arguments, CHECK_CALL);
+});
+
+test('a task outlives the server that gave it', async () => {
+  const { result: task } = await modernTool(taskServer(checking(checkOf('in_progress'))).server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  const { result } = await taskCall(taskServer(checking(checkOf('error'))).server, 'tasks/get', task.taskId);
+  assert.equal(result.status, 'completed');
+  assert.match(result.result.content[0].text, /"status": "error"/);
+});
+
+test('work Truora no longer knows ends its task with that error', async () => {
+  const { server } = taskServer(checking([404, { message: 'not found' }]));
+  const { result: task } = await modernTool(server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  const { result } = await taskCall(server, 'tasks/get', task.taskId);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.result.isError, true);
+});
+
+test('a report whose state Truora never says is waited for half an hour, and then what is known is given', async () => {
+  let time = Date.parse('2026-12-28T12:00:00Z');
+  const { server } = taskServer({
+    [`POST /v1/batches/${BATCH_ID}/report`]: [[201, '']], [`GET /v1/batches/${BATCH_ID}`]: [{ status: 'finished' }],
+  }, { now: () => new Date(time) });
+  const { result: task } = await modernTool(server, 'request_batch_report', { batch_id: BATCH_ID, body: { format: 'xlsx' } }, {}, FOLLOWS);
+  time += 29 * 60 * 1000;
+  assert.equal((await taskCall(server, 'tasks/get', task.taskId)).result.status, 'working');
+  time += 60 * 1000;
+  const { result } = await taskCall(server, 'tasks/get', task.taskId);
+  assert.equal(result.status, 'completed');
+  assert.match(result.result.content[0].text, /"status": "finished"/);
+});
+
+test('a result that cannot be read right now is asked for again, and without a key the task says why it ends', async () => {
+  let key = 'k-123456789';
+  const { server } = taskServer({
+    [`POST /v1/batches/${BATCH_ID}/report`]: [[201, '']], [`GET /v1/batches/${BATCH_ID}`]: [{ report_status: 'ready' }],
+    [`GET /v1/batches/${BATCH_ID}/report`]: [[503, {}], [200, XLSX_FILE, XLSX]],
+  }, { readKey: () => key });
+  const { result: task } = await modernTool(server, 'request_batch_report', { batch_id: BATCH_ID, body: { format: 'xlsx' } }, {}, FOLLOWS);
+  assert.equal((await taskCall(server, 'tasks/get', task.taskId)).result.status, 'working');
+  key = '';
+  const keyless = (await taskCall(server, 'tasks/get', task.taskId)).result;
+  assert.equal(keyless.status, 'completed');
+  assert.equal(keyless.result.isError, true);
+  assert.match(keyless.result.content[0].text, /There is no Truora key any more/);
+  key = 'k-123456789';
+  assert.match((await taskCall(server, 'tasks/get', task.taskId)).result.result.content[0].text, /with a file/);
+});
+
+test('a batch is followed until it finishes, by the id of the call', async () => {
+  const { server, asked } = taskServer({
+    [`POST /v1/batches/${BATCH_ID}/start`]: [[200, '']],
+    [`GET /v1/batches/${BATCH_ID}`]: [{ status: 'in_progress', progress_percentage: 40 }, { status: 'finished', size: 12, progress_percentage: 100 }],
+  });
+  const { result: task } = await modernTool(server, 'start_batch', { batch_id: BATCH_ID }, {}, FOLLOWS);
+  assert.equal(task.resultType, 'task');
+  assert.match((await taskCall(server, 'tasks/get', task.taskId)).result.statusMessage, /in_progress/);
+  const { result } = await taskCall(server, 'tasks/get', task.taskId);
+  assert.equal(result.status, 'completed');
+  // How far it is and how many rows it has are shown: they say nothing about a person.
+  assert.match(result.result.content[0].text, /"size": 12,\n  "progress_percentage": 100/);
+  assert.equal(asked.length, 3);
+});
+
+test('the report of a batch ends with the report itself, or with the batch when it failed', async () => {
+  const logRoot = temp('tr-');
+  for (const [state, last, said] of [
+    ['ready', `GET /v1/batches/${BATCH_ID}/report`, /with a file/], ['failed', `GET /v1/batches/${BATCH_ID}`, /"report_status": "failed"/],
+  ]) {
+    const { server, asked } = taskServer({
+      [`POST /v1/batches/${BATCH_ID}/report`]: [[201, '']],
+      [`GET /v1/batches/${BATCH_ID}`]: [{ status: 'finished' }, { status: 'finished', report_status: 'generating' }, { status: 'finished', report_status: state }],
+      [`GET /v1/batches/${BATCH_ID}/report`]: [[200, XLSX_FILE, XLSX]],
+    }, { logRoot });
+    const { result: task } = await modernTool(server, 'request_batch_report', { batch_id: BATCH_ID, body: { format: 'xlsx' } }, {}, FOLLOWS);
+    assert.equal(task.resultType, 'task');
+    for (const working of [/has not said/, /generating/]) assert.match((await taskCall(server, 'tasks/get', task.taskId)).result.statusMessage, working);
+    const { result } = await taskCall(server, 'tasks/get', task.taskId);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.result.isError, undefined);
+    assert.equal(asked.at(-1), last);
+    assert.match(result.result.content[0].text, said);
+  }
+  const files = fs.readdirSync(logRoot).filter((name) => name.endsWith('.xlsx'));
+  assert.equal(files.length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(logRoot, files[0])), XLSX_FILE);
+});
+
+test('a PDF that is not there yet is waited for, half an hour at most', async () => {
+  let time = Date.parse('2026-12-28T12:00:00Z');
+  const pdf = `GET /v1/checks/${CHECK_ID}/pdf`;
+  const answers = { [`POST /v1/checks/${CHECK_ID}/pdf`]: [[200, '']], [pdf]: [[404, { message: 'not found' }], [200, '%PDF-1.7', 'application/pdf']] };
+  const ready = taskServer(answers, { now: () => new Date(time) });
+  const { result: task } = await modernTool(ready.server, 'create_check_pdf', { check_id: CHECK_ID }, {}, FOLLOWS);
+  assert.equal((await taskCall(ready.server, 'tasks/get', task.taskId)).result.status, 'working');
+  const done = (await taskCall(ready.server, 'tasks/get', task.taskId)).result;
+  assert.equal(done.status, 'completed');
+  assert.equal(done.result.isError, undefined);
+  const never = taskServer({ [pdf]: [[404, { message: 'not found' }]] }, { now: () => new Date(time) });
+  time += 29 * 60 * 1000;
+  assert.equal((await taskCall(never.server, 'tasks/get', task.taskId)).result.status, 'working');
+  time += 60 * 1000;
+  const ended = (await taskCall(never.server, 'tasks/get', task.taskId)).result;
+  assert.equal(ended.status, 'completed');
+  assert.equal(ended.result.isError, true);
+});
+
+for (const [name, last] of [['get_process_pdf', 'pdf'], ['get_process_video_recordings', 'video-call-recordings']]) {
+  test(`${name} is a task only while Truora makes the file, and needs no approval`, async () => {
+    const line = `GET /v1/processes/${PROCESS_ID}/${last}`;
+    const file = { file_status: 'success', url: 'https://example.com/a' };
+    const { server } = taskServer({ [line]: [[202, { file_status: 'requested' }], { file_status: 'in_progress' }, file] }, { level: 'all', allowWrites: false });
+    const { result: task } = await modernTool(server, name, { process_id: PROCESS_ID }, {}, FOLLOWS);
+    assert.equal(task.resultType, 'task');
+    assert.match((await taskCall(server, 'tasks/get', task.taskId)).result.statusMessage, /in_progress/);
+    const { result } = await taskCall(server, 'tasks/get', task.taskId);
+    assert.equal(result.status, 'completed');
+    assert.match(result.result.content[0].text, /"file_status": "success"/);
+    const at = await modernTool(taskServer({ [line]: [file] }).server, name, { process_id: PROCESS_ID }, {}, FOLLOWS);
+    assert.equal(at.result.resultType, 'complete');
+    const plain = await modernTool(taskServer({ [line]: [[202, { file_status: 'requested' }]] }).server, name, { process_id: PROCESS_ID });
+    assert.equal(plain.result.resultType, 'complete');
+    assert.match(text(plain), /"file_status": "requested"/);
+  });
+}
+
+test('the reads a task leads to exist, and take the id it holds and nothing else', () => {
+  const byName = new Map(OPERATIONS.map((op) => [op.name, op]));
+  const withTask = OPERATIONS.filter((op) => op.task);
+  assert.deepEqual(withTask.map((op) => op.name).sort(), [
+    'create_check', 'create_check_pdf', 'get_process_pdf', 'get_process_video_recordings', 'request_batch_report', 'start_batch',
+  ]);
+  for (const { name, task } of withTask) {
+    for (const reader of [task.asks, ...Object.values(task.ended || {})]) {
+      assert.equal(byName.get(reader).method, 'GET', `${name}: ${reader}`);
+      assert.deepEqual(named(byName.get(reader).template), [task.id], `${name}: ${reader}`);
+    }
+  }
+});
+
+test('the user approves before there is a task', async () => {
+  const { server, asked } = taskServer(checking(checkOf('completed')), { level: 'all' });
+  const first = await modernTool(server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  assert.equal(first.result.resultType, 'input_required');
+  assert.match(confirmOf(first).params.message, /Billed\./);
+  assert.deepEqual(asked, []);
+  const r = await modernTool(server, 'create_check', CHECK_CALL, { inputResponses: approve, requestState: first.result.requestState }, FOLLOWS, 2);
+  assert.equal(r.result.resultType, 'task');
+});
+
+test('a client that cannot follow tasks gets the first answer, and so does a check that ended at once or was refused', async () => {
+  const r = await modernTool(taskServer(checking(checkOf('completed'))).server, 'create_check', CHECK_CALL);
+  assert.equal(r.result.resultType, 'complete');
+  assert.match(text(r), /"status": "not_started"/);
+  const ended = await modernTool(taskServer({ 'POST /v1/checks': [checkOf('completed')] }).server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  assert.equal(ended.result.resultType, 'complete');
+  const refused = await modernTool(taskServer({ 'POST /v1/checks': [[400, { message: 'missing country' }]] }).server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  assert.equal(refused.result.isError, true);
+});
+
+test('a dropped task is cancelled here and asks Truora no more', async () => {
+  const { server, asked } = taskServer(checking(checkOf('in_progress')));
+  const { result: task } = await modernTool(server, 'create_check', CHECK_CALL, {}, FOLLOWS);
+  const ack = await taskCall(server, 'tasks/cancel', task.taskId);
+  assert.deepEqual(Object.keys(ack.result).sort(), ['_meta', 'resultType']);
+  const before = asked.length;
+  assert.equal((await taskCall(server, 'tasks/get', task.taskId)).result.status, 'cancelled');
+  assert.equal(asked.length, before);
+  assert.equal((await taskCall(server, 'tasks/update', task.taskId)).result.resultType, 'complete');
+});
+
+test('a task id that is not one of these is refused, and one without the extension is told what it lacks', async () => {
+  const { server, asked } = taskServer({});
+  for (const taskId of [undefined, 7, '', 'x', `delete_flow.${FLOW_ID}.abc`, `get_check.${CHECK_ID}.abc`, 'create_check..abc', 'create_check.../../flows.abc', `create_check.${CHECK_ID}.ABC`]) {
+    for (const method of ['tasks/get', 'tasks/cancel', 'tasks/update']) assert.equal((await taskCall(server, method, taskId)).error.code, -32602, `${method} ${taskId}`);
+  }
+  const r = await taskCall(server, 'tasks/get', `create_check.${CHECK_ID}.abc`, {});
+  assert.equal(r.error.code, -32021);
+  assert.deepEqual(r.error.data, { requiredCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } } });
+  assert.deepEqual(asked, []);
+});
+
+test('skills and tasks are of the modern protocol: a legacy client is told nothing of them', async () => {
+  const server = quiet({ allowWrites: true });
+  const hello = await call(server, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2' } });
+  assert.deepEqual(hello.result.capabilities, { tools: {} });
+  for (const method of ['skills/list', 'resources/read', 'tasks/get']) assert.equal((await call(server, method, {})).error.code, -32601, method);
+});

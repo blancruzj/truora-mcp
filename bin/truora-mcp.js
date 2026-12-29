@@ -6,12 +6,15 @@
 // tools named get_… and list_…) is a read and runs freely. Every other request changes something
 // at Truora, and is off unless the server is started with TRUORA_ALLOW_WRITES=1: until then it
 // is not offered, and a call to it is refused with how to turn writes on. Turned on, such a
-// request runs only after the user approves that very call. In Claude Code it carries the mark
-// that makes Claude Code ask each time, in any permission mode. A client that can show the user
-// a form (MCP elicitation, as Cursor and VS Code do) is sent one for each such call, and only a
-// form the user accepts with its box ticked lets the call go. No other client is offered a
-// write. Such a tool is named for what it does, starting with a verb (create_, update_,
-// delete_, send_…), so that a settings file can ask per verb too (examples/claude-settings.json).
+// request runs only after the user approves that very call, in a form that sums it up in four
+// lines (MCP elicitation: Claude Code, VS Code and Cursor show it). A Claude Code too old to show
+// forms gets the mark that makes it ask each time itself, in any permission mode. No other client
+// is offered a write. Such a tool is named for what it does, starting with a verb (create_,
+// update_, delete_, send_…), so that a settings file can name tools per verb too.
+//
+// Whoever turns writes on may ask to be asked less, with TRUORA_APPROVAL: `all` (the default) asks
+// before every write, `destructive` only before those that cannot be undone, `none` before none.
+// It is read once, when the server starts: no tool and no argument changes it.
 //
 // Before a tool changes or deletes a flow, a rule, a rule's action or another setting that a read
 // can give (`backup` in ../lib/operations.js), the server reads it as it stands and writes that
@@ -29,6 +32,11 @@
 // settings should deny reading it: the unfiltered answers are the user's to read. Starting the
 // server sends nothing, reads no key and writes no file.
 //
+// Besides its tools the server gives a modern client skills (../skills, ../lib/skills.js): how to
+// do a whole job with these tools. And what Truora goes on with after it answers (a check, a
+// batch, a report, a PDF, a recording) is answered to a client that can follow it with a task
+// (../lib/tasks.js, `task` in ../lib/operations.js) that ends with the result.
+//
 // MCP is spoken by hand (JSON-RPC, one object per line): there is no package to install or
 // build, and nothing but Node. Both eras of the protocol are served. A modern client (protocol
 // 2026-07-28) says its version, capabilities and name in each request's _meta and is answered
@@ -45,6 +53,9 @@ const readline = require('node:readline');
 // Found next to the real file, also through the link npm puts on the PATH.
 const { filter, listed, MARKS } = require('../lib/response-filter.js');
 const { OPERATIONS, HOSTS } = require('../lib/operations.js');
+const { LINE, cut, fields, fitting, plain, quoted, summary } = require('../lib/form.js');
+const { loadSkills, EXTENSION: SKILLS_EXTENSION } = require('../lib/skills.js');
+const tasks = require('../lib/tasks.js');
 const PACKAGE_VERSION = require('../package.json').version;
 
 // Where the key comes from: this variable when the client sets it, else, on macOS, this
@@ -53,6 +64,8 @@ const KEY_VARIABLE = 'TRUORA_API_KEY';
 const KEYCHAIN_ITEM = 'truora-mcp';
 // Writes are offered only when the server is started with this variable set to 1.
 const WRITES_VARIABLE = 'TRUORA_ALLOW_WRITES';
+// Which of them ask the user first: all, destructive or none.
+const APPROVAL_VARIABLE = 'TRUORA_APPROVAL';
 // The log folder: in XDG_STATE_HOME when it is set to an absolute path, else in ~/.local/state.
 const logRootFor = (env, home) => path.join(
   env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(home, '.local', 'state'), 'truora-mcp',
@@ -66,6 +79,11 @@ const META = 'io.modelcontextprotocol/';
 const LIST_TTL_MS = 60 * 60 * 1000;
 const TIMEOUT_MS = 30000;
 const LOG_DAYS = 30;
+// How long the form of a write waits for the name of what the write acts on.
+const LOOK_UP_MS = 10000;
+// How long a task whose read does not say how the work goes is taken to be going on.
+const PATIENCE_MS = 30 * 60 * 1000;
+const SKILLS_ROOT = path.join(__dirname, '..', 'skills');
 // How long a write waits for the user to answer its form, and how often meanwhile the client
 // hears that the call is still alive (some clients give up on a silent call after a minute).
 const APPROVAL_MS = 10 * 60 * 1000;
@@ -127,22 +145,30 @@ const WARNINGS = {
   notifies: 'It sends a message to a person.',
   destructive: 'It cannot be undone.',
 };
-function describe(op) {
+// Which writes wait for the user's approval, by what the installer chose: a read never does.
+const LEVELS = ['all', 'destructive', 'none'];
+const asksFor = (op, level) => !reads(op) && (level === 'all' || (level === 'destructive' && Boolean(op.destructive)));
+
+function describe(op, asks) {
   if (reads(op) && op.item) return `${op.description} Each item shows its own fields; what it nests (steps, settings…) reads [in ${op.item}], the tool that gives that item whole.`;
   if (reads(op)) return op.description;
   const notes = Object.keys(WARNINGS).filter((flag) => op[flag]).map((flag) => WARNINGS[flag]);
   if (op.backup) notes.push("The version before the change is kept in the user's log.");
-  return [op.description, ...notes, 'Runs only after the user approves the call.'].join(' ');
+  return [
+    op.description, ...notes,
+    asks ? 'Runs only after the user approves the call.' : 'Runs at once: this server was set up not to ask for it.',
+  ].join(' ');
 }
 
-// What a client is told about a tool. A tool that is not a read carries the mark that makes
-// Claude Code ask on every call, whatever its permission mode.
-const definition = (op) => ({
+// What a client is told about a tool. `asks` says whether it waits for the user's approval, and
+// `marked` whether it carries the mark that makes Claude Code ask on every call, whatever its
+// permission mode.
+const definition = (op, asks, marked) => ({
   name: op.name,
-  description: describe(op),
+  description: describe(op, asks),
   inputSchema: { type: 'object', properties: properties(op), required: required(op), additionalProperties: false },
   annotations: reads(op) ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: Boolean(op.destructive) },
-  ...(reads(op) ? {} : { _meta: { 'anthropic/requiresUserInteraction': true } }),
+  ...(marked ? { _meta: { 'anthropic/requiresUserInteraction': true } } : {}),
 });
 
 const failure = (text) => ({ content: [{ type: 'text', text }], isError: true });
@@ -243,47 +269,143 @@ const HOW_TO_SET_THE_KEY = `Set ${KEY_VARIABLE} in this server's environment, or
 
 // The kind of an answer by its content type: JSON or text is read as text, anything else (a
 // PDF, a video, a spreadsheet) is a file.
-const isText = (type) => type === '' || /json|^text\/|xml|javascript/.test(type);
-const EXTENSIONS = { 'application/pdf': 'pdf', 'video/mp4': 'mp4', 'application/zip': 'zip', 'text/csv': 'csv' };
+// An .xlsx has "xml" in the middle of its type and is no text.
+const isText = (type) => type === '' || /json|^text\/|[/+]xml$|javascript/.test(type);
+const EXTENSIONS = {
+  'application/pdf': 'pdf', 'video/mp4': 'mp4', 'application/zip': 'zip', 'text/csv': 'csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+};
 
-// What the form of a write shows: the call's arguments, with each long text cut short and the
-// whole cut at a size a dialog can show.
-const SHOWN_TEXT = 200;
-const SHOWN_ALL = 3000;
-function shownArguments(args) {
-  const text = JSON.stringify(args, (name, value) => (typeof value === 'string' && value.length > SHOWN_TEXT
-    ? `${value.slice(0, SHOWN_TEXT)}… [${value.length - SHOWN_TEXT} more characters]`
-    : value), 2);
-  return text.length > SHOWN_ALL ? `${text.slice(0, SHOWN_ALL)}\n… [${text.length - SHOWN_ALL} more characters]` : text;
+// Which writes ask first, as the installer set it. A value that is not one of the levels asks for
+// all of them, and is reported (`unknown`).
+function levelFor(env = process.env) {
+  const value = given(env[APPROVAL_VARIABLE]) ? env[APPROVAL_VARIABLE].trim().toLowerCase() : 'all';
+  return LEVELS.includes(value) ? { level: value } : { level: 'all', unknown: env[APPROVAL_VARIABLE] };
+}
+
+// What a write acts on, when the call names it by its id: what it is called, and the read that
+// tells its name for the form.
+const ACTS_ON = {
+  flow_id: { called: 'Flow', reader: 'get_flow' },
+  flow: { called: 'Flow', reader: 'get_flow' },
+  rule_id: { called: 'Rule', reader: 'get_rule' },
+  check_id: { called: 'Check', reader: 'get_check' },
+  continuous_check_id: { called: 'Continuous check', reader: 'get_continuous_check' },
+  batch_id: { called: 'Batch', reader: 'get_batch' },
+  process_id: { called: 'Process', reader: 'get_process_result' },
+  validation_id: { called: 'Validation', reader: 'get_validation' },
+  inbound_flow_id: { called: 'Inbound flow', reader: 'get_whatsapp_inbound' },
+  outbound_id: { called: 'Outbound message', reader: 'get_whatsapp_outbound' },
+  waba_line: { called: 'WhatsApp line', reader: 'get_waba_line' },
+  catalog_id: { called: 'Catalog', reader: 'get_catalog' },
+  contact_id: { called: 'Contact', reader: 'get_contact' },
+  segment_id: { called: 'Segment', reader: 'get_segment' },
+};
+function targetOf(args) {
+  for (const [name, about] of Object.entries(ACTS_ON)) {
+    for (const holder of [args, isObject(args.body) ? args.body : {}]) {
+      if (typeof holder[name] === 'string' && new RegExp(SEGMENT).test(holder[name])) return { ...about, name, id: holder[name] };
+    }
+  }
+  return null;
+}
+// A field of an answer, at its top or one level in: Truora wraps some records ({ check: {…} }).
+const pick = (body, name) => (isObject(body) ? [body, ...Object.values(body)] : [])
+  .filter(isObject).find((holder) => Object.hasOwn(holder, name))?.[name];
+
+// The record itself, in an answer that may wrap it ({ check: {…} }): the part that holds the id.
+const recordIn = (body, target) => (isObject(body) ? [body, ...Object.values(body)] : [])
+  .find((holder) => isObject(holder) && holder[target.name] === target.id);
+
+// What a change changes, against how Truora has it now: the fields that differ, those of an object
+// one by one, and the fields it leaves out where the body stands for all of them (`whole`). A list
+// is told by how many it held and holds, and the names of what is not the same in it.
+function changesOf(now, sent, whole) {
+  const changed = {};
+  const lists = [];
+  const gone = [];
+  const listed = (name, before, after) => {
+    const [had, has] = [before, after].map((items) => new Set(items.map(canonical)));
+    const other = [...after.filter((item) => !had.has(canonical(item))), ...before.filter((item) => !has.has(canonical(item)))];
+    const names = [...new Set(other.filter((item) => isObject(item) && typeof item.name === 'string').map((item) => quoted(item.name, 40)))];
+    const order = other.length === 0 ? ', in another order' : '';
+    const told = (most) => `${cut(plain(name), 40)} (${before.length} before, ${after.length} now${names.length > 0 ? ': ' : ''}`
+      + `${[...names.slice(0, most), ...(names.length > most ? [`${names.length - most}${most > 0 ? ' more' : ' differ'}`] : [])].join(', ')}${order})`;
+    // As many names as leave room for the start of the line, and how many there are besides.
+    let most = names.length;
+    while (most > 0 && told(most).length > LINE - 'Changes (1): '.length) most -= 1;
+    return told(most);
+  };
+  const compare = (before, after, prefix, all) => {
+    for (const [name, value] of Object.entries(after)) {
+      const old = Object.hasOwn(before, name) ? before[name] : undefined;
+      if (old !== undefined && canonical(old) === canonical(value)) continue;
+      if (prefix === '' && isObject(old) && isObject(value)) compare(old, value, `${name}.`, true);
+      else if (Array.isArray(old) && Array.isArray(value) && [...old, ...value].some(isObject)) lists.push(listed(prefix + name, old, value));
+      else changed[prefix + name] = value;
+    }
+    if (all) gone.push(...Object.keys(before).filter((name) => !Object.hasOwn(after, name)).map((name) => cut(plain(prefix + name), 40)));
+  };
+  compare(now, sent, '', whole);
+  return { changed, lists, gone };
+}
+
+// The summary a write is approved by (../lib/form.js says why it is four lines): what is sent and
+// what that means, what it acts on, and every other field; of a change to something Truora has,
+// only what is not already so (`now`, when it could be read).
+function summaryOf(op, args, target, found, now) {
+  const { body, ...others } = args;
+  const rest = { ...others };
+  if (target && rest[target.name] === target.id) delete rest[target.name];
+  // A field of the body that names again what the call says is told only when it says otherwise.
+  const said = { ...others, ...(target ? { [target.name]: target.id } : {}) };
+  const sent = Object.fromEntries(Object.entries(isObject(body) ? body : {})
+    .filter(([name, value]) => !Object.hasOwn(said, name) || canonical(said[name]) !== canonical(value))
+    .map(([name, value]) => [Object.hasOwn(said, name) ? `body.${name}` : name, value]));
+  const means = [
+    op.destructive ? ' DESTRUCTIVE.' : '', op.billed ? ' Billed.' : '', op.notifies ? ' Messages a person.' : '',
+    op.publishes && now && now.type === op.publishes ? ' Publishes at once.' : '',
+  ].join('');
+  const head = `Send ${op.name} to Truora, on your live account?${means}`;
+  if (!now) return summary([head, found], (rows) => fields(target ? 'Also' : 'With', { ...rest, ...sent }, [], rows));
+  const { [target.name]: id, ...held } = now;
+  const { changed, lists, gone } = changesOf(held, sent, op.whole);
+  const told = { ...rest, ...changed };
+  if (Object.keys(told).length + lists.length + gone.length === 0) return summary([head, found], () => ['Changes nothing: Truora has it like this already']);
+  return summary([head, found, ...(gone.length > 0 ? fitting('Leaves out', gone) : [])], (rows) => fields('Changes', told, lists, rows));
 }
 
 function createServer({
-  fetch, readKey, logRoot, now, allowWrites = false, toClient, approvalMs = APPROVAL_MS, progressMs = PROGRESS_MS,
+  fetch, readKey, logRoot, now, allowWrites = false, level = 'all', toClient, skillsRoot = SKILLS_ROOT, approvalMs = APPROVAL_MS, progressMs = PROGRESS_MS,
 }) {
   const byName = new Map(OPERATIONS.map((op) => [op.name, op]));
 
   const serverInfo = { name: 'truora-mcp', version: PACKAGE_VERSION };
 
   // Who is on the other end: a modern client says it in each request, a legacy one said it once,
-  // in initialize (`session`). Claude Code asks the user before a tool that carries the
-  // asks-first mark or matches an ask rule. A client that declared form elicitation can show the
-  // user a form, so this server asks there itself. Another client has neither, so it is offered
-  // the reads only and a write it calls anyway is refused.
+  // in initialize (`session`). A client that declared form elicitation can show the user a form,
+  // so this server asks there. A Claude Code that did not is older than that: it asks by itself
+  // before a tool that carries the asks-first mark. Another client has neither, so it is offered
+  // no write that must be approved, and one it calls anyway is refused.
   const session = { modern: false, client: '', showsForms: false, version: '' };
-  const asksFirst = (who) => who.client === 'claude-code';
-  const confirmsInForm = (who) => !asksFirst(who) && who.showsForms && (who.modern || typeof toClient === 'function');
-  // A write is offered only when writes were turned on (TRUORA_ALLOW_WRITES=1) and the user
-  // approves each such call: in Claude Code's prompt, or in this server's form.
+  const isClaudeCode = (who) => who.client === 'claude-code';
+  const confirmsInForm = (who) => who.showsForms && (who.modern || typeof toClient === 'function');
+  const asksByItself = (who) => isClaudeCode(who) && !confirmsInForm(who);
+  const asks = (op) => asksFor(op, level);
+  // A write is offered when writes were turned on (TRUORA_ALLOW_WRITES=1) and, unless the
+  // installer chose not to be asked for it, the user can approve the call.
   const writesOn = allowWrites === true;
-  const writesAllowed = (who) => writesOn && (asksFirst(who) || confirmsInForm(who));
+  const offered = (op, who) => reads(op) || (writesOn && (!asks(op) || confirmsInForm(who) || asksByItself(who)));
 
-  // The form that asks the user to approve one write, the same in both eras.
-  function formFor(op, args, version) {
-    const summary = op.description.split(/(?<=\.)\s/)[0];
+  // The form that asks the user to approve one write, the same in both eras. Claude Code shows
+  // Accept and Decline under every form, so there it asks for nothing else; another client gets
+  // one Yes or No to answer.
+  function formFor(op, message, who) {
+    const bare = isClaudeCode(who);
     return {
-      ...(version >= MODES_SINCE ? { mode: 'form' } : {}),
-      message: `truora-mcp wants to send ${op.name} to Truora, on your live account. ${summary}\n\n${shownArguments(args)}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
-      requestedSchema: {
+      ...(who.version >= MODES_SINCE ? { mode: 'form' } : {}),
+      message: bare ? message : `${message}\n\nAnswer Yes (or tick the box) and submit to send it. No, declining or closing this sends nothing.`,
+      requestedSchema: bare ? { type: 'object', properties: {} } : {
         type: 'object',
         properties: { confirm: { type: 'boolean', title: `Send ${op.name} to Truora`, description: 'Yes sends this call. No, or no answer, sends nothing.', default: false } },
         required: ['confirm'],
@@ -292,8 +414,10 @@ function createServer({
   }
   const refusal = (op) => (why) => failure(`${op.name} was not approved: ${why}, so nothing was sent.`);
   // What the user answered, as the agent is told it. Null when the user said Yes.
-  function verdict(op, result) {
+  // `bare` says the form had nothing to answer but Accept or Decline.
+  function verdict(op, result, bare) {
     const refused = refusal(op);
+    if (result.action === 'accept' && bare) return null;
     if (result.action === 'accept' && isObject(result.content) && result.content.confirm === true) return null;
     if (result.action === 'accept') return refused('the user accepted its form without ticking the box');
     if (result.action === 'decline') return refused('the user declined it');
@@ -307,14 +431,21 @@ function createServer({
   let asked = 0;
 
   // Asks the user, in a form the client shows, to approve one write. Resolves to null when the
-  // user accepted with the box ticked, else to the failure to answer: a decline, a dismissal, an
-  // accept without the box, an error from the client, a cancelled call or no answer in time all
-  // send nothing.
-  async function approval(op, args, params, requestId) {
+  // user said Yes, else to the failure to answer: a decline, a dismissal, an accept without the
+  // Yes, an error from the client, a cancelled call or no answer in time all send nothing.
+  // `sumUp` writes the form's message, which may ask Truora for the name of what is changed.
+  async function approval(op, sumUp, params, requestId) {
+    const refused = refusal(op);
+    const cancelled = new Promise((resolve) => { if (requestId !== undefined) approvals.set(requestId, () => resolve({ cancelled: true })); });
+    const message = await Promise.race([sumUp(), cancelled]);
+    if (message.cancelled) {
+      approvals.delete(requestId);
+      return refused('the call was cancelled');
+    }
     asked += 1;
     const id = `truora-mcp-approval-${asked}`;
     const answered = new Promise((resolve) => answers.set(id, resolve));
-    toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: formFor(op, args, session.version) });
+    toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: formFor(op, message, session) });
     // While the user reads the form, the client hears every so often that the call is alive.
     const meta = params._meta;
     const progressToken = meta && (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') ? meta.progressToken : undefined;
@@ -328,17 +459,16 @@ function createServer({
     const outcome = await Promise.race([
       answered,
       new Promise((resolve) => { timer = setTimeout(() => resolve({ expired: true }), approvalMs); }),
-      new Promise((resolve) => { if (requestId !== undefined) approvals.set(requestId, () => resolve({ cancelled: true })); }),
+      cancelled,
     ]);
     clearInterval(ticker);
     clearTimeout(timer);
     answers.delete(id);
     approvals.delete(requestId);
-    const refused = refusal(op);
     if (outcome.expired) return refused(`the user did not answer its form within ${Math.round(approvalMs / 60000)} minutes`);
     if (outcome.cancelled) return refused('the call was cancelled');
     if (outcome.error) return refused(`the client could not show its form (${outcome.error.message || 'error'})`);
-    return verdict(op, isObject(outcome.result) ? outcome.result : {});
+    return verdict(op, isObject(outcome.result) ? outcome.result : {}, isClaudeCode(session));
   }
 
   // The same approval for a modern client, which this server never sends a request: the call is
@@ -353,19 +483,22 @@ function createServer({
     for (const [name, lapses] of spent) if (lapses < time) spent.delete(name);
     for (const [name, held] of asking) if (held.lapses < time) asking.delete(name);
   };
-  function stateFor(op, args) {
+  function stateFor(op, args, bare) {
     const time = now().getTime();
     forget(time);
     const name = crypto.randomBytes(24).toString('base64url');
-    asking.set(name, { tool: op.name, args: canonical(args), lapses: time + approvalMs });
+    asking.set(name, { tool: op.name, args: canonical(args), bare, lapses: time + approvalMs });
     return name;
   }
-  function approvalInRetry(op, args, params, who) {
-    const ask = () => ({
-      resultType: 'input_required',
-      inputRequests: { confirm: { method: 'elicitation/create', params: formFor(op, args, who.version) } },
-      requestState: stateFor(op, args),
-    });
+  async function approvalInRetry(op, args, sumUp, params, who) {
+    const ask = async () => {
+      const message = await sumUp();
+      return {
+        resultType: 'input_required',
+        inputRequests: { confirm: { method: 'elicitation/create', params: formFor(op, message, who) } },
+        requestState: stateFor(op, args, isClaudeCode(who)),
+      };
+    };
     if (params.requestState === undefined) return ask();
     const refused = refusal(op);
     const name = params.requestState;
@@ -381,14 +514,14 @@ function createServer({
     forget(time);
     asking.delete(name);
     spent.set(name, held.lapses);
-    return verdict(op, result);
+    return verdict(op, result, held.bare);
   }
 
   // One request. A GET that Truora redirects within its own host is asked once more; a GET
   // redirected anywhere else is a file waiting at that link, which is kept, not followed, so the
   // key stays with its host. Anything that is not a GET is sent once and never again: its
   // redirect is an error.
-  async function send(op, url, key, body) {
+  async function send(op, url, key, body, timeout = TIMEOUT_MS) {
     const headers = { 'Truora-API-Key': key };
     let payload;
     if (body !== undefined && op.body === 'json') {
@@ -398,7 +531,7 @@ function createServer({
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
       payload = formFields(body, '', new URLSearchParams()).toString();
     }
-    const init = { method: op.method, headers, body: payload, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) };
+    const init = { method: op.method, headers, body: payload, redirect: 'manual', signal: AbortSignal.timeout(timeout) };
     const first = await fetch(url, init);
     if (first.status < 300 || first.status >= 400) return first;
     if (!reads(op)) throw new Error(`Truora answered ${first.status}, a redirect; a request that changes something is never sent again`);
@@ -406,7 +539,7 @@ function createServer({
     if (!location) return first;
     const next = new URL(location, url);
     if (next.origin !== new URL(url).origin) return first;
-    return fetch(next.href, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return fetch(next.href, { ...init, signal: AbortSignal.timeout(timeout) });
   }
 
   // An answer, read whole: its status, and its text, a file, or the link it points at.
@@ -432,6 +565,43 @@ function createServer({
       return answer.text;
     }
   };
+
+  // The key, read when a tool is called. '' when there is none.
+  function keyNow() {
+    try {
+      return String(readKey()).trim();
+    } catch {
+      return '';
+    }
+  }
+  // Should Truora ever echo the key, it is taken out of what is answered and kept. A real key is
+  // long; a short one would only chop ordinary words.
+  const without = (key) => (text) => (key.length < 8 ? text : text.split(key).join('[key]'));
+
+  // What a write acts on, as its form names it: its name when it has one, its id when not, and how
+  // it stands. The user sees the id alone when Truora cannot say in time what it is; the write
+  // itself still reads it first where a copy is kept.
+  async function lookUp(target, key) {
+    const reader = byName.get(target.reader);
+    let why;
+    try {
+      const answer = await readAnswer(await send(reader, urlFor(reader, { [pathNames(reader)[0]]: target.id }), key, undefined, LOOK_UP_MS), without(key));
+      const body = parsed(answer);
+      if (answer.status === 200 && isObject(body)) {
+        const name = [pick(body, 'name')].find((value) => typeof value === 'string' && value !== '')
+          || ['first_name', 'last_name'].map((part) => pick(body, part)).filter((value) => typeof value === 'string').join(' ');
+        const facts = ['type', 'country', 'status'].map((part) => pick(body, part)).filter((value) => typeof value === 'string' && value !== '');
+        return {
+          said: `${target.called} ${name ? quoted(name) : target.id}${facts.length > 0 ? ` (${facts.map((fact) => cut(plain(fact), 20)).join(', ')})` : ''}`,
+          now: recordIn(body, target),
+        };
+      }
+      why = `Truora answered ${answer.status}`;
+    } catch {
+      why = 'Truora did not answer';
+    }
+    return { said: `${target.called} ${target.id} (its name could not be read: ${why})` };
+  }
 
   // The full answer, for the user: one line per call in the day's file. A file Truora answered
   // with goes beside it, named after the entry.
@@ -466,8 +636,8 @@ function createServer({
     if (!reads(op) && !writesOn) {
       return failure(`${op.name} changes something at Truora, and writes are off: only the reads are available. To turn writes on, start this server with ${WRITES_VARIABLE}=1 in its environment (with Claude Code: claude mcp add ... -e ${WRITES_VARIABLE}=1 ...); each write then runs only after the user approves that call, in Claude Code or in a form from a client that can show one.`);
     }
-    if (!reads(op) && !writesAllowed(who)) {
-      const why = `${op.name} is not a read, so it is offered only to a client that has the user approve each such call: Claude Code, or a client that can show the user a form (MCP elicitation). From this client only the reads are available.`;
+    if (!offered(op, who)) {
+      const why = `${op.name} must be approved by the user, so it is offered only to a client that can ask them: one that shows forms (MCP elicitation), as Claude Code, VS Code and Cursor do. This client did not say it can.`;
       // A modern client is told, as the protocol has it, which capability it did not declare.
       if (who.modern) throw new ProtocolError(-32021, why, { requiredCapabilities: { elicitation: { form: {} } } });
       return failure(why);
@@ -476,12 +646,7 @@ function createServer({
     const wrong = problem(op, args);
     if (wrong) return failure(`${op.name}: ${wrong}.`);
 
-    let key = '';
-    try {
-      key = String(readKey()).trim();
-    } catch {
-      key = '';
-    }
+    const key = keyNow();
     if (!key) {
       return failure(`There is no Truora key, so nothing was sent. ${HOW_TO_SET_THE_KEY}`);
     }
@@ -491,14 +656,19 @@ function createServer({
     if (key.startsWith('eyJ') && key.split('.').length < 3) {
       return failure(`The Truora key is cut: ${key.length} characters and ${key.split('.').length} of the 3 parts of a Truora key (macOS's password prompt keeps only 128). Nothing was sent. To give it whole: ${HOW_TO_SET_THE_KEY}`);
     }
-    // Should Truora ever echo the key, it is taken out of what is answered and kept. A real key
-    // is long; a short one would only chop ordinary words.
-    const withoutKey = (text) => (key.length < 8 ? text : text.split(key).join('[key]'));
+    const withoutKey = without(key);
 
-    // Outside Claude Code, the user approves this very call in a form before anything leaves,
-    // the copy below included.
-    if (!reads(op) && !asksFirst(who)) {
-      const refused = who.modern ? approvalInRetry(op, args, params, who) : await approval(op, args, params, requestId);
+    // The user approves this very call in a form before it leaves, the copy below included. Only
+    // the name of what it acts on is read before, to say it in the form.
+    if (asks(op) && !asksByItself(who)) {
+      const sumUp = async () => {
+        const target = targetOf(args);
+        if (!target) return summaryOf(op, args, null, '');
+        const { said, now: held } = await lookUp(target, key);
+        // What it was is told against what it will be only when the read is of that very thing.
+        return summaryOf(op, args, target, said, takesBody(op) && op.backup === target.reader ? held : undefined);
+      };
+      const refused = who.modern ? await approvalInRetry(op, args, sumUp, params, who) : await approval(op, sumUp, params, requestId);
       if (refused) return refused;
     }
 
@@ -527,7 +697,7 @@ function createServer({
       }
     }
 
-    const entry = { tool: op.name, arguments: args, ...(before ? { before } : {}) };
+    const entry = { tool: op.name, arguments: args, ...(reads(op) || asks(op) ? {} : { asked: false }), ...(before ? { before } : {}) };
     let answer;
     try {
       answer = await readAnswer(await send(op, urlFor(op, args), key, args.body), withoutKey);
@@ -540,6 +710,11 @@ function createServer({
       return failure(`${op.name} got no answer from Truora: ${why}. It may have reached Truora all the same: check with a read before sending it again.\n\n${kept.note}`);
     }
 
+    return taskFor(op, args, answer, entry, who) || deliver(op, answer, entry);
+  }
+
+  // An answer of Truora, kept whole for the user and filtered for the agent.
+  function deliver(op, answer, entry) {
     const { status } = answer;
     const fine = status >= 200 && status < 400;
     if (answer.location !== undefined) {
@@ -564,14 +739,103 @@ function createServer({
     return { content: [{ type: 'text', text: `${JSON.stringify(op.item ? listed(seen, op.item) : seen, null, 2)}\n\n${kept.note}` }] };
   }
 
-  const listFor = (who) => OPERATIONS.filter((op) => reads(op) || writesAllowed(who)).map(definition);
+  // Tasks: work that Truora goes on with after it answers (`task` in ../lib/operations.js). A
+  // client that said it can follow a task gets one in place of the first answer, asks how it goes,
+  // and is given at the end what the read of that work answers. Any other client gets the first
+  // answer, as ever. What is kept here is only what a client dropped and the last results, so
+  // that asking again for a finished task neither asks Truora nor writes to the log again.
+  const dropped = new Set();
+  const finished = new Map();
+  // How work goes by an answer: `going`, with what Truora says of it, or the read that ends it.
+  function progressOf(task, answer, waited) {
+    const body = parsed(answer);
+    const { status } = answer;
+    if (status === 429 || status >= 500) return { going: true };
+    const file = pick(body, 'file_status');
+    if (status === 202 || file === 'requested' || file === 'in_progress') return { going: true, said: file };
+    if ((task.notYet || []).includes(status)) return waited < PATIENCE_MS ? { going: true } : { reader: task.asks };
+    if (status >= 300 || !task.ended) return { reader: task.asks };
+    const said = pick(body, task.state);
+    if (typeof said === 'string' && Object.hasOwn(task.ended, said)) return { reader: task.ended[said] };
+    if (said === undefined && waited >= PATIENCE_MS) return { reader: task.asks };
+    return { going: true, said };
+  }
+  function taskFor(op, args, answer, entry, who) {
+    if (!op.task || !who.tasks || answer.status < 200 || answer.status >= 300) return null;
+    if (reads(op) && !progressOf(op.task, answer, 0).going) return null;
+    const body = parsed(answer);
+    if (op.task.ended && Object.hasOwn(op.task.ended, String(pick(body, op.task.state)))) return null;
+    const id = args[op.task.id] ?? pick(body, op.task.id);
+    const started = now();
+    const taskId = typeof id === 'string' && id !== '' ? tasks.taskId(op.name, id, started) : null;
+    if (!taskId) return null;
+    record({ ...entry, status: answer.status, response: body === undefined ? null : body, task: taskId });
+    return { resultType: 'task', ...tasks.told({ taskId, started }, 'working', `Truora is working on ${id}; ${op.task.asks} says how it goes at any time.`, started) };
+  }
+  // The task a client names. Its id is read, never trusted: it can only lead to a read.
+  function taskOf(params, who) {
+    if (!who.tasks) {
+      throw new ProtocolError(-32021, 'This client did not say it can follow tasks', { requiredCapabilities: { extensions: { [tasks.EXTENSION]: {} } } });
+    }
+    const task = tasks.partsOf(params.taskId);
+    const op = task && byName.get(task.tool);
+    if (!op || !op.task) throw new ProtocolError(-32602, 'There is no such task');
+    return { ...op.task, taskId: task.taskId, started: task.started, args: { [op.task.id]: task.id } };
+  }
+  async function getTask(params, id, who) {
+    const task = taskOf(params, who);
+    const at = now();
+    if (dropped.has(task.taskId)) return tasks.told(task, 'cancelled', 'No longer followed here; Truora may still finish it.', at);
+    if (!finished.has(task.taskId)) {
+      const key = keyNow();
+      if (!key) return { ...tasks.told(task, 'completed', '', at), result: failure(`There is no Truora key any more, so the result could not be read. ${HOW_TO_SET_THE_KEY}`) };
+      const asked = async (name) => {
+        const reader = byName.get(name);
+        return readAnswer(await send(reader, urlFor(reader, task.args), key), without(key));
+      };
+      let progress;
+      let answer;
+      try {
+        answer = await asked(task.asks);
+        progress = progressOf(task, answer, at.getTime() - task.started.getTime());
+        if (!progress.going && progress.reader !== task.asks) {
+          answer = await asked(progress.reader);
+          if (answer.status === 429 || answer.status >= 500) progress = { going: true };
+        }
+      } catch {
+        // No answer is not the end of the work.
+        progress = { going: true };
+      }
+      if (progress.going) return tasks.told(task, 'working', typeof progress.said === 'string' ? `Truora says ${cut(plain(progress.said), 40)}` : 'Truora has not said how it goes', at);
+      while (finished.size >= 50) finished.delete(finished.keys().next().value);
+      finished.set(task.taskId, deliver(byName.get(progress.reader), answer, { tool: progress.reader, arguments: task.args, task: task.taskId }));
+    }
+    return { ...tasks.told(task, 'completed', '', at), result: finished.get(task.taskId) };
+  }
+  function cancelTask(params, id, who) {
+    dropped.add(taskOf(params, who).taskId);
+    return {};
+  }
+
+  // The skills, read from the package the first time a client asks for them.
+  let loaded;
+  const skills = () => {
+    loaded ??= loadSkills(skillsRoot);
+    return loaded;
+  };
+  const publicly = { ttlMs: LIST_TTL_MS, cacheScope: 'public' };
+  const found = (thing, uri) => {
+    if (!thing) throw new ProtocolError(-32602, `There is no '${cut(plain(uri), 200)}' here`);
+    return thing;
+  };
+
+  const listFor = (who) => OPERATIONS.filter((op) => offered(op, who)).map((op) => definition(op, asks(op), asks(op) && !confirmsInForm(who)));
   // What this server speaks, for a modern client that asks before anything else (or probes to
   // learn whether this server is modern at all).
   const discover = () => ({
     supportedVersions: MODERN_VERSIONS,
-    capabilities: { tools: {} },
-    ttlMs: LIST_TTL_MS,
-    cacheScope: 'public',
+    capabilities: { tools: {}, resources: {}, extensions: { [SKILLS_EXTENSION]: {}, [tasks.EXTENSION]: {} } },
+    ...publicly,
   });
   const methods = {
     initialize: (params) => {
@@ -591,6 +855,16 @@ function createServer({
   const modernMethods = {
     'tools/list': (params, id, who) => ({ tools: listFor(who), ttlMs: LIST_TTL_MS, cacheScope: 'private' }),
     'tools/call': callTool,
+    'skills/list': () => ({ skills: skills().skills, ...publicly }),
+    'skills/get': ({ uri }) => ({ skill: found(skills().skills.find((skill) => skill.uri === uri), uri), ...publicly }),
+    // The files of the skills are the only resources, and skills/list already lists them.
+    'resources/list': () => ({ resources: [], ...publicly }),
+    'resources/templates/list': () => ({ resourceTemplates: [], ...publicly }),
+    'resources/read': ({ uri }) => ({ contents: [found(skills().files.get(uri), uri)], ...publicly }),
+    'tasks/get': getTask,
+    'tasks/cancel': cancelTask,
+    // A task here never asks the client for anything, so there is nothing to take in.
+    'tasks/update': (params, id, who) => { taskOf(params, who); return {}; },
   };
   const answered = (id, result) => ({
     jsonrpc: '2.0', id, result: { resultType: 'complete', ...result, _meta: { ...(isObject(result._meta) ? result._meta : {}), [`${META}serverInfo`]: serverInfo } },
@@ -603,9 +877,9 @@ function createServer({
     if (!isObject(capabilities)) return rejected(message.id, -32602, `Invalid params: _meta must carry ${META}clientCapabilities`);
     const info = meta[`${META}clientInfo`];
     const who = {
-      modern: true, version, client: isObject(info) && typeof info.name === 'string' ? info.name : '', showsForms: offersForms(capabilities.elicitation),
+      modern: true, version, client: isObject(info) && typeof info.name === 'string' ? info.name : '', showsForms: offersForms(capabilities.elicitation), tasks: tasks.takesTasks(capabilities),
     };
-    const method = modernMethods[message.method];
+    const method = Object.hasOwn(modernMethods, message.method) ? modernMethods[message.method] : undefined;
     if (!method) return rejected(message.id, -32601, `Method not found: ${message.method}`);
     return answered(message.id, await method(params, message.id, who));
   }
@@ -651,7 +925,12 @@ function main(argv) {
     process.stderr.write('usage: truora-mcp\n');
     process.exit(2);
   }
+  const { level, unknown } = levelFor();
+  if (unknown !== undefined) {
+    process.stderr.write(`truora-mcp: ${APPROVAL_VARIABLE} is ${JSON.stringify(unknown)}, not one of ${LEVELS.join(', ')}; every write will ask first\n`);
+  }
   const server = createServer({
+    level,
     fetch: globalThis.fetch,
     readKey: () => keyFor(),
     logRoot: logRootFor(process.env, os.homedir()),
@@ -674,6 +953,6 @@ function main(argv) {
 }
 
 module.exports = {
-  createServer, keychainKey, keyFor, writesAllowedBy, logRootFor, KEY_VARIABLE, KEYCHAIN_ITEM, WRITES_VARIABLE, OPERATIONS, HOSTS,
+  createServer, keychainKey, keyFor, levelFor, writesAllowedBy, logRootFor, KEY_VARIABLE, KEYCHAIN_ITEM, WRITES_VARIABLE, APPROVAL_VARIABLE, SKILLS_ROOT, OPERATIONS, HOSTS,
 };
 if (require.main === module) main(process.argv);

@@ -2,7 +2,7 @@
   "name": "truora-mcp",
   "version": "1.2.0",
   "mcpName": "io.github.blancruzj/truora-mcp",
-  "description": "Unofficial MCP server for Truora's API: reads run freely, writes are off by default and ask every time, and the model sees a filtered copy of each answer.",
+  "description": "Unofficial MCP server for Truora's API: reads run freely, writes are off by default and ask first in a four-line form, and the model sees a filtered copy of each answer.",
   "license": "MIT",
   "author": "blancruzj",
   "repository": {
@@ -13,7 +13,7 @@
   "bin": {
     "truora-mcp": "bin/truora-mcp.js"
   },
-  "files": ["bin/", "lib/", "examples/"],
+  "files": ["bin/", "lib/", "skills/", "examples/"],
   "engines": {
     "node": ">=22"
   },

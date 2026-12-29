@@ -25,11 +25,19 @@
         },
         {
           "name": "TRUORA_ALLOW_WRITES",
-          "description": "Set to 1 to offer the tools that change something at Truora; each call still asks first. Off by default.",
+          "description": "Set to 1 to offer the tools that change something at Truora; each call still asks first, unless TRUORA_APPROVAL says otherwise. Off by default.",
           "isRequired": false,
           "isSecret": false,
           "choices": ["0", "1"],
           "default": "0"
+        },
+        {
+          "name": "TRUORA_APPROVAL",
+          "description": "Which of the tools that change something wait for the user's approval: all, destructive (only those that cannot be undone) or none.",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": ["all", "destructive", "none"],
+          "default": "all"
         }
       ]
     }
