@@ -1257,7 +1257,7 @@ test('the published files, server.json and glama.json name neither the copyright
     path.join(ROOT, 'server.json'), path.join(ROOT, 'glama.json'),
     // Not published on npm, but public in the repository.
     __filename, path.join(ROOT, '.github', 'workflows', 'publish.yml'), path.join(ROOT, '.github', 'workflows', 'test.yml'),
-    path.join(__dirname, 'evals.test.js'),
+    path.join(ROOT, '.github', 'workflows', 'evals.yml'), path.join(__dirname, 'evals.test.js'),
   ];
   // The names come from LICENSE, the one file that carries them. Each must not start a word,
   // so that a handle built from them is caught too.

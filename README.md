@@ -419,6 +419,9 @@ npm test
 The tests never reach Truora or the Keychain: the server is built with stand-ins for both, and its log goes
 to a temporary folder.
 
+The [evals](evals/README.md) check with a real model that each tool, skill and task is used as it should.
+A pull request runs those of what it changes for the model, and a release runs them all.
+
 ### Releasing
 
 1. In a pull request, set the new version in `package.json`, in `server.json` (twice), in
@@ -427,8 +430,9 @@ to a temporary folder.
    commands and in its install buttons (the failing test prints the links for the new version). The tests
    fail until all of them agree.
 2. Once it is merged, publish a GitHub release whose tag is `v` and that version, such as `v1.3.0`.
-3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs the
-   tests and stages the version on npm through npm's trusted publishing (no token).
+3. The [`publish`](.github/workflows/publish.yml) workflow checks the tag against the version, runs every
+   eval and the tests, and stages the version on npm through npm's trusted publishing (no token). If an
+   eval fails nothing is staged; running the job again plays only what had not passed.
 4. Approve the staged version on [npmjs.com](https://www.npmjs.com/package/truora-mcp) with 2FA. Only
    then does it go live, and the workflow lists it in the
    [MCP Registry](https://registry.modelcontextprotocol.io). It waits an hour for the approval; after
