@@ -59,7 +59,7 @@ const { loadSkills, EXTENSION: SKILLS_EXTENSION } = require('../lib/skills.js');
 const tasks = require('../lib/tasks.js');
 const { showEntry } = require('../lib/log-entry.js');
 const { pooled } = require('../lib/pool.js');
-const { formOfMany, partsOf, placesOf } = require('../lib/repeat.js');
+const { formOfMany, partsOf, reportOf } = require('../lib/repeat.js');
 const PACKAGE_VERSION = require('../package.json').version;
 
 // Where the key comes from: this variable when the client sets it, else, on macOS, this
@@ -865,7 +865,7 @@ function createServer({
 
   // Several calls of one write with a single approval, which is for that very list: every call is
   // checked before the user is asked, the form shows them all, and they go one by one, each with
-  // the copy it keeps and a line of the log of its own, until one fails.
+  // the copy it keeps and a line of the log of its own, until one fails or its answer cannot be kept.
   async function repeatWrite(tool, args, { params, requestId, who }) {
     const { calls } = args;
     const op = byName.get(args.tool);
@@ -917,6 +917,8 @@ function createServer({
     const told = [];
     let done = 0;
     let stopped = '';
+    let saved = 0;
+    let unkept = null;
     let cancelled = false;
     if (requestId !== undefined) running.set(requestId, () => { cancelled = true; });
     for (const [i, one] of calls.entries()) {
@@ -926,22 +928,16 @@ function createServer({
       const entry = kept ? ` (${kept.id === null ? `not kept in the user's log: ${kept.why}` : `log entry ${kept.id}`})` : '';
       told.push(`call ${i + 1}: ${said}${entry}`);
       if (say) say(`${i + 1} of ${calls.length} sent`);
-      if (!fine) {
-        stopped = { answered: 'failed', lost: 'got no answer and may have arrived', unsent: 'could not be sent' }[sent.state];
-        break;
-      }
-      done += 1;
+      if (fine) done += 1;
+      else stopped = { answered: 'failed', lost: 'got no answer and may have arrived', unsent: 'could not be sent' }[sent.state];
+      if (kept && kept.id !== null) saved += 1;
+      else if (kept) unkept = kept.why;
+      // Without its answer in the log the user has nothing to go back to, so no other is sent.
+      if (!fine || unkept !== null) break;
     }
     running.delete(requestId);
-    const note = "Fields marked [hidden] are not shown here. The full answers are kept in the user's log, each in the entry beside it.";
-    if (done === calls.length) return { content: [{ type: 'text', text: `All ${done} calls of ${op.name} were done.\n\n${told.join('\n')}\n\n${note}` }] };
-    const next = done + (stopped ? 2 : 1);
-    const outcome = [
-      done === 0 ? `None of the ${calls.length} calls of ${op.name} was done` : `${done} of ${calls.length} calls of ${op.name} ${done === 1 ? 'was' : 'were'} done`,
-      ...(stopped ? [`call ${done + 1} ${stopped}`] : []),
-      ...(next <= calls.length ? [`${placesOf(next, calls.length)} ${next === calls.length ? 'was' : 'were'} not sent${cancelled ? ': the call was cancelled' : ''}`] : []),
-    ].join('; ');
-    return failure(`${outcome}. Do not send again the ones that were done.\n\n${told.join('\n')}\n\n${note}`);
+    const report = reportOf({ name: op.name, of: calls.length, told, done, stopped, unkept, kept: saved, cancelled });
+    return report.fine ? { content: [{ type: 'text', text: report.text }] } : failure(report.text);
   }
   const localCalls = { repeat_write: repeatWrite };
 

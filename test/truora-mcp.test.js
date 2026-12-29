@@ -2624,6 +2624,33 @@ test('declined or closed, none of its calls is sent', async () => {
   }
 });
 
+test('it stops at the first call whose answer could not be kept, and says so', async () => {
+  // The log cannot be written any more from the call of that place on.
+  const from = async (place) => {
+    const seen = [];
+    const logRoot = temp('tr-');
+    const fetch = repeatFetch(seen, (n) => {
+      if (n === place) { fs.rmSync(logRoot, { recursive: true }); fs.writeFileSync(logRoot, 'a file where the log should be'); }
+      return reply(200, { ok: true })();
+    });
+    const r = await modernTool(modernServer({ logRoot, fetch, level: 'none' }).server, 'repeat_write', again('create_rule', ['A', 'B', 'C', 'D'].map((name) => ({ body: { name, type: 'identity_process' } }))));
+    return { r, sent: seen.filter((line) => !line.startsWith('GET ')).length };
+  };
+  const second = await from(2);
+  assert.equal(second.sent, 2);
+  assert.equal(second.r.result.isError, true);
+  assert.match(text(second.r), /^2 of 4 calls of create_rule were done; the answer of call 2 could not be saved to the user's log \((?:ENOTDIR|EEXIST)\); calls 3 and 4 were not sent\. Do not send again the ones that were done\./);
+  assert.match(text(second.r), /The full answers are kept in the user's log, each in the entry beside it, but for that of call 2\.$/);
+  const first = await from(1);
+  assert.equal(first.sent, 1);
+  assert.match(text(first.r), /^1 of 4 calls of create_rule was done; the answer of call 1 could not be saved .*; calls 2 to 4 were not sent\./);
+  assert.doesNotMatch(text(first.r), /are kept in the user's log/);
+  // With nothing left to stop, everything was done all the same.
+  const last = await from(4);
+  assert.equal(last.r.result.isError, undefined);
+  assert.match(text(last.r), /^All 4 calls of create_rule were done, but the answer of call 4 could not be saved to the user's log/);
+});
+
 test('it stops at the first error and says which calls were done, which failed and which were not sent', async () => {
   const seen = [];
   const logRoot = temp('tr-');

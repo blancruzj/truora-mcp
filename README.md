@@ -290,8 +290,8 @@ not sent: without room for it, it is what goes first. When the calls do not fit,
 is told how many do. Two fields that would read the same are refused, since you could not tell which one is sent.
 
 Your approval is for that very list, once. The calls go one by one, in order, each with the copy it keeps and its
-own line in the log, and stop at the first that fails; the agent is told which were done, which failed (or may
-have arrived without an answer) and which were not sent. It is off with the writes, and asks when the write it
+own line in the log, and stop at the first that fails or whose answer the log could not keep; the agent is told
+which were done, which failed (or may have arrived without an answer) and which were not sent. It is off with the writes, and asks when the write it
 repeats asks. It does not take `update_flow`, whose body stands for the whole flow: what it leaves out is lost,
 and only its own form says it.
 
