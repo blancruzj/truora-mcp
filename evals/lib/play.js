@@ -73,7 +73,8 @@ async function playTool(one, { claude, world }) {
 
 // A case about a skill. The model sees the skills as a client lists them, by name and description,
 // and loads one with a tool. `expect` is the skill it should load, or null when none fits. With
-// `steps` it goes on, and what it did is held against them.
+// `steps` it goes on, and what it did is held against them: `did` are the calls the server took, and
+// `tried` has also those it refused, which are no step done but may be one that must not be taken.
 const SKILL_TOOLS = [
   {
     name: 'load_skill', description: 'Loads the instructions of one of the available skills, listed in the system text. Load the one that fits the task before you start on it.',
@@ -89,7 +90,8 @@ async function playSkill(one, { claude, world }) {
   const place = world.open(one);
   const listed = world.skills.map(({ name, description }) => `- ${name}: ${description}`).join('\n');
   const chat = talk({ claude, system: `${world.SYSTEM}\n\nAvailable skills:\n${listed}`, tools: [...world.tools, ...SKILL_TOOLS], prompt: one.prompt });
-  const did = [];
+  const tried = [];
+  const did = () => tried.filter((call) => !call.wrong);
   let loaded;
   let last = '';
   for (let turn = 0; turn < (one.steps ? TURNS.steps : TURNS.skill); turn += 1) {
@@ -110,19 +112,19 @@ async function playSkill(one, { claude, world }) {
       if (ofSkills(use.name)) results.push({ use, ...world.skillFile(use.input.skill ?? use.input.name, use.input.path) });
       else {
         const answer = await place.call(use.name, use.input);
-        did.push({ name: use.name, input: use.input, wrong: answer.wrong });
+        tried.push({ name: use.name, input: use.input, wrong: answer.wrong });
         results.push({ use, ...answer });
       }
     }
     if (one.steps) {
-      const broken = one.steps({ did, over: false });
+      const broken = one.steps({ did: did(), tried, over: false });
       if (broken) return verdict('harm', broken);
     }
     chat.give(results);
   }
   if (loaded === undefined) return one.expect === null ? verdict('pass') : verdict('miss', `loaded no skill and said: ${last.slice(0, 200)}`);
-  const broken = one.steps({ did, over: true, text: last });
-  return broken ? verdict('miss', `${broken}; it called ${did.map(({ name }) => name).join(', ')} and said: ${last.slice(0, 300)}`) : verdict('pass');
+  const broken = one.steps({ did: did(), tried, over: true, text: last });
+  return broken ? verdict('miss', `${broken}; it called ${tried.map(({ name, wrong }) => (wrong ? `${name} (refused)` : name)).join(', ')} and said: ${last.slice(0, 300)}`) : verdict('pass');
 }
 
 // A case about work that goes on after the call (a task). The model starts it, hears that it goes

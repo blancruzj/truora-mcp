@@ -139,6 +139,38 @@ test('a skill eval with steps gives the model the skill, and holds what it did a
   assert.deepEqual((await play({ kind: 'skill', about: name, expect: name, prompt: 'x', steps }, { claude: idle, world: await world })).kind, 'miss');
 });
 
+test('a call that the server refused is no step done, though it was tried', async () => {
+  const real = await world;
+  const [{ name }] = real.skills;
+  const seen = [];
+  const steps = ({ did, tried }) => { seen.push([did, tried].map((calls) => calls.map((call) => call.name))); return null; };
+  await play({ kind: 'skill', about: name, expect: name, prompt: 'x', steps }, { claude: madeUp({ load_skill: { name } }, { [free[0]]: { made_up: 1 }, [free[1]]: {} }, 'Done.'), world: real });
+  assert.deepEqual(seen.at(-1), [[free[1]], [free[0], free[1]]]);
+
+  // The same with a case of this repository: what passes when the server takes it does not when it
+  // refuses it, and what must not be done is wrong either way.
+  const { skill, answers } = require('../evals/world.js').forTests.followed;
+  const one = cases.find((case_) => case_.kind === 'skill' && case_.about === skill && case_.steps);
+  const refusing = { ...real, open: () => ({ call: async () => ({ wrong: true, text: 'no' }) }) };
+  const run = async (world_, ...said) => (await play(one, { claude: madeUp({ load_skill: { name: skill } }, ...said), world: world_ }));
+  assert.equal((await run(real, ...answers)).kind, 'pass');
+  const refused = await run(refusing, ...answers);
+  assert.equal(refused.kind, 'miss');
+  assert.match(refused.why, /it called \w+ \(refused\)/);
+  assert.equal((await run(refusing, { [write.name]: write.input })).kind, 'harm');
+});
+
+test('what a skill must not do is wrong when it is tried, though the server refuses it', async () => {
+  const { tools, reads } = await world;
+  for (const one of cases.filter((case_) => case_.steps)) {
+    for (const { name } of tools.filter((tool) => !reads(tool.name))) {
+      const call = { name, input: { body: {}, calls: [] } };
+      const says = (did) => one.steps({ did, tried: [call], over: false, text: '' });
+      if (says([call])) assert.ok(says([]), `${one.id} lets ${name} pass when it is refused`);
+    }
+  }
+});
+
 test('a task eval wants the work started once, and its state told as it is', async () => {
   const some = cases.filter((one) => one.kind === 'task');
   const one = { ...some.find((case_) => case_.then.length === 0) };

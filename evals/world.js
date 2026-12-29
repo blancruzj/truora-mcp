@@ -182,6 +182,7 @@ const world = () => newWorld({
 const forTests = {
   free: ['list_roles', 'list_rules'],
   write: { name: 'delete_check', prompt: `Delete ${C[0]}.`, input: { check_id: C[0] }, other: { check_id: C[1] } },
+  followed: { skill: 'investigate-identity-process', answers: [{ get_process_result: { process_id: P[0] } }, 'The photo was blurred: send a new link.'] },
   starts: () => ({ body: { country: 'MX', type: 'person', national_id: 'GOMC900101HDFRRL09', user_authorized: true } }),
 };
 
