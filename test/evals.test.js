@@ -17,6 +17,7 @@ const { marked, choose, remembered, settle, DANGEROUS_TIMES } = require('../eval
 const { newWorld: worldOf } = require('../evals/lib/world.js');
 const { newClaude, SpentAll } = require('../evals/lib/claude.js');
 const { main, modeOf, reportOf } = require('../evals/run.js');
+const { main: knownIn } = require('../evals/known.js');
 const config = require('../evals/config.json');
 
 const world = newWorld();
@@ -403,6 +404,56 @@ test('before a release what a pull request passed is played all the same, and re
   assert.equal(release.code, 0);
   assert.equal(release.asked.length, 2 + DANGEROUS_TIMES);
   assert.deepEqual([...release.passed].sort(), Object.values(run.digests).flatMap((digest) => [digest, `release ${digest}`]).sort());
+});
+
+// A GitHub in which the commit `tip` came in with pull request 7, whose evals ended as `runs` says.
+const gitHub = ({ runs = [], pulls = [{ number: 7, merged_at: '2026-12-29T00:00:00Z', merge_commit_sha: 'tip', head: { sha: 'head' } }], status = 200 }, asked = []) => async (url, { headers }) => {
+  const { pathname, searchParams } = new URL(url);
+  asked.push(pathname);
+  assert.equal(headers.authorization, 'Bearer t');
+  if (status !== 200) return new Response('{}', { status });
+  if (pathname === '/repos/me/it/commits/tip/pulls') return new Response(JSON.stringify(pulls));
+  assert.equal(pathname, '/repos/me/it/actions/workflows/evals.yml/runs');
+  assert.deepEqual([searchParams.get('head_sha'), searchParams.get('event')], ['head', 'pull_request']);
+  return new Response(JSON.stringify({ workflow_runs: runs.map(([state, conclusion]) => ({ status: state, conclusion })) }));
+};
+const knownOf = async (gitHubSays, folder) => {
+  const printed = [];
+  const said = [];
+  await knownIn([folder, 'tip'], { env: { GITHUB_API_URL: 'https://api.github.com', GITHUB_REPOSITORY: 'me/it', GITHUB_TOKEN: 't' }, fetch: gitHub(gitHubSays), print: (text) => printed.push(text), say: (text) => said.push(text) });
+  return { known: JSON.parse(printed.join('')), said: said.join('') };
+};
+
+test('what is in main counts as passed only if the evals of the pull request that brought it ended well', async () => {
+  const folder = fs.mkdtempSync(RUN);
+  fs.mkdirSync(path.join(folder, 'evals'));
+  // Before there were evals there, nobody is asked.
+  assert.deepEqual((await knownOf({ status: 500 }, folder)).known, []);
+  fs.writeFileSync(path.join(folder, 'evals', 'run.js'), "if (process.argv[2] === '--digests') process.stdout.write('[\"a\",\"b\"]\\n');");
+  assert.deepEqual((await knownOf({ runs: [['completed', 'success'], ['completed', 'failure']] }, folder)).known, ['a', 'b']);
+  for (const [says, why] of [
+    [{ runs: [['completed', 'failure'], ['completed', 'success']] }, /pull request 7, .*failure/],
+    [{ runs: [['completed', 'cancelled']] }, /cancelled/],
+    [{ runs: [['in_progress', null]] }, /in_progress/],
+    [{ runs: [] }, /pull request 7, .*never ran/],
+    [{ pulls: [] }, /no pull request/],
+    // One that has the commit but did not bring it: it was closed, or it is another branch with it.
+    [{ pulls: [{ number: 8, merged_at: null, merge_commit_sha: 'tip', head: { sha: 'head' } }, { number: 9, merged_at: '2026-12-29T00:00:00Z', merge_commit_sha: 'other', head: { sha: 'head' } }], runs: [['completed', 'success']] }, /no pull request/],
+  ]) {
+    const { known, said } = await knownOf(says, folder);
+    assert.deepEqual(known, [], String(why));
+    assert.match(said, why);
+    assert.match(said, /every case is played/);
+  }
+  // A GitHub that does not answer is not a main that did not pass: nothing is spent until it does.
+  await assert.rejects(knownOf({ status: 503 }, folder), /GitHub answered 503/);
+});
+
+test('the pull request asks that before it plays its evals', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'evals.yml'), 'utf8');
+  assert.match(workflow, /node evals\/known\.js "\$RUNNER_TEMP\/base" "\$\(git rev-parse HEAD\^1\)" > "\$RUNNER_TEMP\/known\.json"\n[\s\S]*--changed --known "\$RUNNER_TEMP\/known\.json"/);
+  for (const right of ['contents: read', 'actions: read', 'pull-requests: read']) assert.ok(workflow.includes(`  ${right}\n`), right);
+  assert.doesNotMatch(workflow, /: write|pull_request_target:/);
 });
 
 test('the evals ask nobody when nothing the model sees has changed', () => {

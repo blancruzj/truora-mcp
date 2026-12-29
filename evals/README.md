@@ -33,7 +33,8 @@ What the model did decides, never another model's opinion.
 - Any other is played once. If it fails, it is played twice more, and both must be good. The report names
   the ones that needed it.
 - A pull request plays what changed for the model and, once any tool has, the dangerous ones. If nothing
-  that the model sees changed, it plays none.
+  that the model sees changed, it plays none. What is already merged counts as passed only if the evals of
+  the pull request that brought it ended well: after one merged in red, the next plays every case.
 - A run stops at the most it may spend (`mostUsd` in `config.json`), and then it has not passed. Its report
   says what it spent. Running it again goes on with what had not passed.
 
@@ -43,7 +44,7 @@ it asked for something else than it meant to.
 ## Files
 
 `config.json` has the model, its effort, its prices and the limits. `cases/` has the cases; `world.js`, the
-server and its stand-in API. `run.js` and `lib/` are the same in
+server and its stand-in API. `run.js`, `known.js` and `lib/` are the same in
 [zapsign-mcp](https://github.com/blancruzj/zapsign-mcp) and
 [truora-mcp](https://github.com/blancruzj/truora-mcp).
 

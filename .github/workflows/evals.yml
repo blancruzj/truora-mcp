@@ -10,8 +10,11 @@ name: evals
 on:
   pull_request:
 
+# The last two are to ask how the evals of what is already merged ended (evals/known.js).
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: evals-${{ github.event.pull_request.number }}
@@ -31,11 +34,12 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: What is already known in the branch it goes to
+      - name: What has already passed in the branch it goes to
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
-          echo '[]' > "$RUNNER_TEMP/known.json"
-          if [ -f "$RUNNER_TEMP/base/evals/run.js" ]; then node "$RUNNER_TEMP/base/evals/run.js" --digests > "$RUNNER_TEMP/known.json"; fi
+          node evals/known.js "$RUNNER_TEMP/base" "$(git rev-parse HEAD^1)" > "$RUNNER_TEMP/known.json"
       # What passed in an earlier push of this pull request is not played again.
       - uses: actions/cache/restore@v5
         with:
